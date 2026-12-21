@@ -77,11 +77,8 @@ std::string run_checked(const std::vector<std::string> &cmd,
 }
 
 // Run an ffmpeg render so it can be cancelled mid-flight. Adds
-// `-progress pipe:1` so ffmpeg reports on stdout as it goes: each report
-// is a chance to notice `cancel` and terminate the process (a long
-// re-encode is no longer un-interruptible), and on_frame(n) gets the video
-// frames written so far for fine-grained progress (stream copies don't
-// count frames; they just finish fast).
+}  // namespace
+
 void run_ffmpeg(std::vector<std::string> cmd, const std::atomic<bool> *cancel,
                 const std::function<void(int)> &on_frame) {
     cmd.insert(cmd.begin() + 1, {"-progress", "pipe:1", "-nostats"});
@@ -104,6 +101,8 @@ void run_ffmpeg(std::vector<std::string> cmd, const std::atomic<bool> *cancel,
                                  subprocess::join(cmd) + "\n" + strip(r.err));
 }
 
+namespace {
+
 double parse_rate(const std::string &s) {
     size_t slash = s.find('/');
     try {
@@ -123,6 +122,8 @@ bool all_digits(const std::string &s) {
                        [](unsigned char c) { return std::isdigit(c); });
 }
 
+}  // namespace
+
 std::string fmt_seconds(double t) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.6f", t);
@@ -130,6 +131,8 @@ std::string fmt_seconds(double t) {
 }
 
 // ffmpeg codec args for a re-encoded part, matched to the source codec.
+namespace {
+
 std::vector<std::string> encode_args(const VideoInfo &info) {
     std::optional<std::string> venc = video_encoder(info.vcodec);
     if (!venc)

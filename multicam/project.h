@@ -81,6 +81,9 @@ int programme_frames(const Project &p);
 const Source *coverage(const Project &p, const std::string &device,
                        int frame);
 
+// Index into p.cuts of the cut in force at `frame`.
+int cut_at(const Project &p, int frame);
+
 // --- import -------------------------------------------------------------
 
 // Probe one file: streams, duration, frame rate, displayed size.

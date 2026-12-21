@@ -115,6 +115,14 @@ const Source *coverage(const Project &p, const std::string &device,
     return nullptr;
 }
 
+int cut_at(const Project &p, int frame) {
+    int i = 0;
+    while (i + 1 < static_cast<int>(p.cuts.size()) &&
+           p.cuts[i + 1].frame <= frame)
+        i++;
+    return i;
+}
+
 // --- import -------------------------------------------------------------
 
 Source probe_source(const std::string &path) {

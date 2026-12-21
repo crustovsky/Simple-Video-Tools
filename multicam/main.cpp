@@ -1,7 +1,7 @@
 // multicam: sync several recordings of one event and cut between them.
 //
-// Command line only for now (import + sync); the editor UI comes with
-// the grid preview.
+// `multicam PROJECT` opens the editor; the subcommands do the import and
+// proxy work from the shell.
 
 #include <cstdio>
 #include <exception>
@@ -10,15 +10,21 @@
 #include <utility>
 #include <vector>
 
+#include "app.h"
 #include "project.h"
+#include "proxy.h"
 
 namespace {
 
 const char *USAGE =
     "usage:\n"
+    "  multicam PROJECT.multicam.json\n"
+    "      Open the editor.\n"
     "  multicam import PROJECT.multicam.json [DEVICE=]FILE...\n"
     "      Probe and sync the files and write a new project. Files in\n"
     "      separate folders are grouped by folder; DEVICE= overrides.\n"
+    "  multicam proxies PROJECT.multicam.json\n"
+    "      Build the preview proxies that are missing.\n"
     "  multicam show PROJECT.multicam.json\n";
 
 void print(const multicam::Project &p) {
@@ -43,8 +49,29 @@ void print(const multicam::Project &p) {
 }
 
 int run(const std::vector<std::string> &args) {
+    if (args.size() == 1 && args[0].ends_with(".json"))
+        return multicam::run_app(args[0], "");
+    if (args.size() == 3 && args[1] == "--smoke")
+        return multicam::run_app(args[0], args[2]);
     if (args.size() == 2 && args[0] == "show") {
         print(multicam::load(args[1]));
+        return 0;
+    }
+    if (args.size() == 2 && args[0] == "proxies") {
+        const multicam::Project p = multicam::load(args[1]);
+        const multicam::Grid g = multicam::grid_for(p);
+        const multicam::ProxySet set = multicam::proxy_paths(
+            p, g,
+            std::filesystem::absolute(args[1]).parent_path().string());
+        multicam::build_proxies(
+            p, g, set, [](int done, int total, const std::string &label) {
+                std::fprintf(stderr, "\rproxies %3d%%  %-40s",
+                             total ? done * 100 / total : 100,
+                             label.c_str());
+            });
+        std::fprintf(stderr, "\n");
+        std::printf("%s\n--lavfi-complex=%s\n", set.edl.c_str(),
+                    multicam::lavfi_graph(g, !set.audio.empty()).c_str());
         return 0;
     }
     if (args.size() >= 3 && args[0] == "import") {

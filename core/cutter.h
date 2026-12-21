@@ -66,6 +66,17 @@ public:
 using Progress =
     std::function<void(int done, int total, const std::string &label)>;
 
+// Run an ffmpeg command line (cmd[0] is the binary) to completion with
+// `-progress pipe:1`: each report is a chance to notice `cancel` and
+// terminate the process, and on_frame(n) gets the video frames written
+// so far (stream copies don't count frames; they just finish fast).
+// Throws ExportCancelled, or std::runtime_error with ffmpeg's stderr.
+void run_ffmpeg(std::vector<std::string> cmd, const std::atomic<bool> *cancel,
+                const std::function<void(int)> &on_frame);
+
+// Seconds as ffmpeg takes them, to the microsecond.
+std::string fmt_seconds(double t);
+
 // Read fps, frame count, duration, codecs, colour and rotation. Colour and
 // rotation matter for export: re-encoded head/tail parts must be tagged
 // like the source (and not be silently downconverted or auto-rotated), or

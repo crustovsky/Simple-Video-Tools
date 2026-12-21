@@ -92,6 +92,21 @@ target_include_directories(svt_core PUBLIC core)
 target_link_libraries(svt_core PUBLIC nlohmann_json::nlohmann_json)
 target_compile_options(svt_core PRIVATE -Wall -Wextra)
 
+# The window and the mpv video view. multicam uses them; the trimmer
+# still carries its own copy in trimmer/main.cpp.
+add_library(svt_ui STATIC
+  ui/mpv_view.cpp
+  ui/window.cpp
+)
+target_include_directories(svt_ui PUBLIC ui)
+target_link_libraries(svt_ui PUBLIC imgui ${MPV_DEP} ${EPOXY_DEP})
+if(TRIMMER_STATIC_DEPS)
+  target_include_directories(svt_ui PUBLIC ${mpv_STATIC_INCLUDE_DIRS}
+                             ${epoxy_STATIC_INCLUDE_DIRS})
+endif()
+target_compile_definitions(svt_ui PUBLIC GLFW_INCLUDE_NONE)
+target_compile_options(svt_ui PRIVATE -Wall -Wextra)
+
 # The trimmer's UI-free logic; shared by the app and tests.
 add_library(trimmer_core STATIC
   trimmer/model.cpp
@@ -117,14 +132,18 @@ target_compile_options(trimmer PRIVATE -Wall -Wextra)
 # Multicam's UI-free logic (sync, mapping, project file) and its CLI.
 add_library(multicam_core STATIC
   multicam/project.cpp
+  multicam/proxy.cpp
   multicam/sync.cpp
 )
 target_include_directories(multicam_core PUBLIC multicam)
 target_link_libraries(multicam_core PUBLIC svt_core)
 target_compile_options(multicam_core PRIVATE -Wall -Wextra)
 
-add_executable(multicam multicam/main.cpp)
-target_link_libraries(multicam PRIVATE multicam_core)
+add_executable(multicam
+  multicam/app.cpp
+  multicam/main.cpp
+)
+target_link_libraries(multicam PRIVATE multicam_core svt_ui)
 target_compile_options(multicam PRIVATE -Wall -Wextra)
 
 include(GNUInstallDirs)
@@ -147,10 +166,11 @@ target_link_libraries(trimmer_tests PRIVATE trimmer_core Catch2::Catch2WithMain)
 target_compile_options(trimmer_tests PRIVATE -Wall -Wextra)
 add_test(NAME trimmer_tests COMMAND trimmer_tests)
 
-# Multicam: pure logic, plus sync against ffmpeg-generated audio (those
-# cases skip when ffmpeg is missing).
+# Multicam: pure logic, plus sync and the preview grid against real
+# ffmpeg and mpv (those cases skip when the binaries are missing).
 add_executable(multicam_tests
   tests/test_multicam_project.cpp
+  tests/test_multicam_proxy.cpp
   tests/test_multicam_sync.cpp
 )
 target_link_libraries(multicam_tests PRIVATE multicam_core
