@@ -84,8 +84,9 @@ std::vector<double> keyframes(const std::string &source,
 // Split a kept [in, out) range into copy/reencode parts. Stream-copy the
 // run between the first keyframe at-or-after `in` and the last keyframe
 // at-or-before `out`; re-encode only the short head and tail outside that
-// run. If no keyframe lies inside the range, the whole (short) range is
-// re-encoded. Every part is bounded by an exact frame count, so the
+// run. A head or tail under a quarter of a second reaches one keyframe
+// further in, so that no part is only a few frames long. If no copy run
+// is left, the whole (short) range is re-encoded. Every part is bounded by an exact frame count, so the
 // spliced result is frame-accurate despite B-frame reordering.
 std::vector<Part> plan_segment(int in_frame, int out_frame, double fps,
                                const std::vector<double> &kfs);

@@ -62,6 +62,44 @@ TEST_CASE("head, copy, tail") {
     CHECK(body.frames == 50);  // ...and ends on one (150..200)
 }
 
+TEST_CASE("an edge of a few frames takes the next GOP with it") {
+    // Parts under a quarter of a second (8 frames here) can't be joined
+    // exactly, so the copy run gives up a GOP rather than leave one.
+    auto kfs = kf_seconds({0, 150, 200, 250, 300});
+
+    // Two frames before the keyframe at 150: the head runs on to 200.
+    auto parts = plan_segment(148, 300, FPS, kfs);
+    check_covers(parts, 148, 300);
+    CHECK(reencodes(parts) == std::vector<bool>{true, false});
+    CHECK(parts[0].frames == 52);
+    CHECK(std::lround(parts[1].start * FPS) == 200);
+
+    // One frame past the keyframe at 250: the tail starts at 200.
+    parts = plan_segment(150, 251, FPS, kfs);
+    check_covers(parts, 150, 251);
+    CHECK(reencodes(parts) == std::vector<bool>{false, true});
+    CHECK(parts[0].frames == 50);
+    CHECK(parts[1].frames == 51);
+
+    // Both, with one GOP between: nothing left to copy.
+    parts = plan_segment(148, 251, FPS, kfs);
+    check_covers(parts, 148, 251);
+    CHECK(reencodes(parts) == std::vector<bool>{true});
+
+    // Eight frames is long enough to stand.
+    parts = plan_segment(142, 258, FPS, kfs);
+    check_covers(parts, 142, 258);
+    CHECK(reencodes(parts) == std::vector<bool>{true, false, true});
+    CHECK(parts[0].frames == 8);
+    CHECK(parts[1].frames == 100);
+    CHECK(parts[2].frames == 8);
+
+    // A copy run of a few frames isn't kept either.
+    parts = plan_segment(50, 150, FPS, kf_seconds({0, 100, 104, 300}));
+    check_covers(parts, 50, 150);
+    CHECK(reencodes(parts) == std::vector<bool>{true});
+}
+
 TEST_CASE("boundaries on keyframes copy everything") {
     auto parts = plan_segment(90, 210, FPS, kf_seconds({0, 90, 150, 210, 300}));
     check_covers(parts, 90, 210);
