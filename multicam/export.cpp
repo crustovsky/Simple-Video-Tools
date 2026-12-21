@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <stdexcept>
 
@@ -70,8 +71,9 @@ class Exporter {
 public:
     Exporter(const Project &p, const std::string &project_dir,
              const std::string &out_path, const Progress &progress,
-             const std::atomic<bool> *cancel)
-        : p_(p), out_(fs::absolute(out_path).lexically_normal()),
+             const std::atomic<bool> *cancel, size_t join_limit)
+        : p_(p), project_dir_(project_dir), join_limit_(join_limit),
+          out_(fs::absolute(out_path).lexically_normal()),
           cache_(fs::path(project_dir) / "proxies" / "render"),
           temp_(out_.parent_path()), progress_(progress), cancel_(cancel),
           total_(programme_frames(p)) {}
@@ -221,6 +223,14 @@ private:
         const std::string start = cutter::fmt_seconds(
             std::max(0.0, source_time(s, first / p_.fps())));
         std::string vf;
+        // The clip's clock against the main camera's, as in the preview
+        // copies: without it a long piece drifts (50 ppm is two frames in
+        // half an hour) and jumps back at the next cut.
+        if (s.rate != 1.0) {
+            char rate[48];
+            std::snprintf(rate, sizeof rate, "setpts=PTS/%.9f,", s.rate);
+            vf += rate;
+        }
         if (is_hdr(s.color_transfer) &&
             !is_hdr(format_.color_transfer.value_or("")))
             vf += tonemap(s.color_transfer);
@@ -229,7 +239,7 @@ private:
         std::vector<std::string> cmd = ffmpeg();
         cmd.insert(cmd.end(),
                    {"-ss", start, "-i", s.path, "-map", "0:v:0", "-vf", vf});
-        cached(file_key(s.path) + "|" + start + "|" + std::to_string(frames) +
+        cached(file_key(s.path, project_dir_) + "|" + start + "|" + std::to_string(frames) +
                    "|" + vf,
                frames, std::move(cmd),
                fs::path(s.path).filename().string());
@@ -294,12 +304,45 @@ private:
             render_black(frames - have);
     }
 
+    // What the concat: protocol is given. It opens every file at once
+    // and takes them all in one argument, so a long edit (three parts a
+    // cut) would run into the limit on open files (1024 on many systems)
+    // or on an argument's length (128 KiB) after everything is rendered.
+    // Past `join_limit_` parts they are laid end to end in one file
+    // first, which is byte for byte what the protocol would have read.
+    // Parts of this export are deleted as they go in, so the extra disk
+    // use is only that of the cached parts.
+    std::vector<std::string> join_inputs() {
+        if (parts_.size() <= join_limit_)
+            return parts_;
+        report(0, "Joining");
+        const std::string joined = (temp_.path / "joined.ts").string();
+        std::ofstream out(joined, std::ios::binary);
+        std::vector<char> buffer(1 << 20);
+        for (const std::string &part : parts_) {
+            check_cancel();
+            std::ifstream in(part, std::ios::binary);
+            check(in.good(), "Cannot read " + part);
+            while (in.read(buffer.data(), buffer.size()) || in.gcount() > 0)
+                out.write(buffer.data(), in.gcount());
+            in.close();
+            if (fs::path(part).parent_path() == temp_.path) {
+                std::error_code ec;
+                fs::remove(part, ec);
+            }
+        }
+        out.close();
+        check(out.good(), "Cannot write " + joined + " (disk full?)");
+        return {joined};
+    }
+
     void join_and_mux() {
         check_cancel();
         report(0, "Joining");
+        const std::vector<std::string> inputs = join_inputs();
         std::string concat = "concat:";
-        for (size_t i = 0; i < parts_.size(); i++)
-            concat += (i ? "|" : "") + parts_[i];
+        for (size_t i = 0; i < inputs.size(); i++)
+            concat += (i ? "|" : "") + inputs[i];
         // Written under a hidden name and renamed when complete, so a
         // failed export never leaves a broken file where the good one
         // was expected. The real extension stays last for ffmpeg.
@@ -345,6 +388,8 @@ private:
     }
 
     const Project &p_;
+    const std::string project_dir_;
+    const size_t join_limit_;
     const fs::path out_;
     const fs::path cache_;
     TempDir temp_;
@@ -401,8 +446,8 @@ std::vector<Piece> plan_pieces(const Project &p) {
 
 void export_programme(const Project &p, const std::string &project_dir,
                       const std::string &out_path, const Progress &progress,
-                      const std::atomic<bool> *cancel) {
-    Exporter(p, project_dir, out_path, progress, cancel).run();
+                      const std::atomic<bool> *cancel, size_t join_limit) {
+    Exporter(p, project_dir, out_path, progress, cancel, join_limit).run();
 }
 
 }  // namespace multicam

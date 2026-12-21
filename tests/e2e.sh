@@ -16,10 +16,13 @@ case $BIN in /*) ;; *) BIN=$PWD/$BIN ;; esac  # the script cds into WORK
 FFMPEG=${SVT_FFMPEG:-${TRIMMER_FFMPEG:-ffmpeg}}
 FFPROBE=${SVT_FFPROBE:-${TRIMMER_FFPROBE:-ffprobe}}
 
-command -v "$FFMPEG" >/dev/null 2>&1 || { echo "skip: no ffmpeg"; exit 77; }
+# Without the tools this is a skip (77) on a developer's machine and a
+# failure where they are known to be there (CI sets SVT_REQUIRE_TOOLS).
+skip() { echo "skip: $1"; [ -z "${SVT_REQUIRE_TOOLS:-}" ] || exit 1; exit 77; }
+command -v "$FFMPEG" >/dev/null 2>&1 || skip "no ffmpeg"
 encoders=$("$FFMPEG" -hide_banner -encoders 2>/dev/null)
 for enc in libx264 libx265 aac; do
-    echo "$encoders" | grep -q " $enc " || { echo "skip: no $enc"; exit 77; }
+    echo "$encoders" | grep -q " $enc " || skip "no $enc"
 done
 
 rm -rf "$WORK"

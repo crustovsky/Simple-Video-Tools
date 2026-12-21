@@ -13,6 +13,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "paths.h"
+#include "support.h"
 #include "project.h"
 #include "proxy.h"
 #include "subprocess.h"
@@ -100,23 +101,20 @@ TEST_CASE("the grid shows every angle on the right frame") {
         paths::binary_path("ffprobe");
         mpv = paths::binary_path("mpv");
     } catch (const std::exception &) {
-        SKIP("ffmpeg/ffprobe/mpv not found");
+        SKIP_UNLESS_REQUIRED("ffmpeg/ffprobe/mpv not found");
     }
-    const fs::path dir = fs::temp_directory_path() /
-                         ("multicam_proxy_test_" +
-                          std::to_string(std::rand()));
-    fs::create_directories(dir);
-    struct Cleanup {
-        fs::path dir;
-        ~Cleanup() {
-            std::error_code ec;
-            fs::remove_all(dir, ec);
-        }
-    } cleanup{dir};
+    const support::TmpDir tmp("multicam-proxy-test");
+    const fs::path &dir = tmp.path;
+    bool generating = true;
     auto run = [&](std::vector<std::string> cmd) {
         const subprocess::RunResult r = subprocess::run(cmd);
+        // Building the test media may fail for want of an encoder; once
+        // the code under test has run, a failing command is a failure.
+        if (r.status != 0 && generating)
+            SKIP_UNLESS_REQUIRED("could not run " + subprocess::join(cmd) +
+                                 ": " + r.err);
         if (r.status != 0)
-            SKIP("could not run " + subprocess::join(cmd) + ": " + r.err);
+            FAIL("could not run " + subprocess::join(cmd) + ": " + r.err);
         return r.out;
     };
     // Frame N is black with a white bar three pixels wide at x = 3N, so
@@ -155,6 +153,7 @@ TEST_CASE("the grid shows every angle on the right frame") {
     const multicam::Grid g = multicam::grid_for(p);
     const multicam::ProxySet set =
         multicam::proxy_paths(p, g, dir.string());
+    generating = false;
     int reports = 0;
     multicam::build_proxies(
         p, g, set, [&](int, int, const std::string &) { reports++; });

@@ -109,11 +109,12 @@ void sync_sources(Project &p, const Progress &progress = nullptr,
 
 // Import, sync and save in one go: what "new project" means. Inputs are
 // {device, path} as for import_sources. Refuses to overwrite an existing
-// project file. Returns the project it saved.
+// project file unless `replace` (a save dialog has already asked).
+// Returns the project it saved.
 Project create_project(
     const std::vector<std::pair<std::string, std::string>> &inputs,
     const std::string &project_path, const Progress &progress = nullptr,
-    const std::atomic<bool> *cancel = nullptr);
+    const std::atomic<bool> *cancel = nullptr, bool replace = false);
 
 // The pure half of sync_sources: turn alignments against the reference
 // (keyed by source id; the reference itself needs no entry) into

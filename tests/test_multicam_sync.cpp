@@ -14,6 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "paths.h"
+#include "support.h"
 #include "project.h"
 #include "subprocess.h"
 #include "sync.h"
@@ -136,21 +137,13 @@ TEST_CASE("files made with ffmpeg import and sync end to end") {
         ffmpeg = paths::binary_path("ffmpeg");
         paths::binary_path("ffprobe");
     } catch (const std::exception &) {
-        SKIP("ffmpeg/ffprobe not found");
+        SKIP_UNLESS_REQUIRED("ffmpeg/ffprobe not found");
     }
-    const fs::path dir =
-        fs::temp_directory_path() /
-        ("multicam_sync_test_" + std::to_string(std::rand()));
+    const support::TmpDir tmp("multicam-sync-test");
+    const fs::path &dir = tmp.path;
     fs::create_directories(dir / "camA");
     fs::create_directories(dir / "phone");
     fs::create_directories(dir / "rec");
-    struct Cleanup {
-        fs::path dir;
-        ~Cleanup() {
-            std::error_code ec;
-            fs::remove_all(dir, ec);
-        }
-    } cleanup{dir};
 
     const std::vector<float> ref = programme(150, 11);
     const std::string raw = (dir / "ref.f32").string();
@@ -162,7 +155,7 @@ TEST_CASE("files made with ffmpeg import and sync end to end") {
         cmd.insert(cmd.end(), args.begin(), args.end());
         const subprocess::RunResult r = subprocess::run(cmd);
         if (r.status != 0)
-            SKIP("ffmpeg could not build the test media: " + r.err);
+            SKIP_UNLESS_REQUIRED("ffmpeg could not build the test media: " + r.err);
     };
     const std::vector<std::string> pcm = {"-f", "f32le", "-ar", "8000",
                                           "-ac", "1"};

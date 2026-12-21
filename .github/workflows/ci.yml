@@ -30,6 +30,10 @@ jobs:
       - name: Build
         run: cmake --build build
       - name: Tests
+        # Everything the tests need is installed above, so a test that
+        # skips itself here is a failure.
+        env:
+          SVT_REQUIRE_TOOLS: "1"
         run: ctest --test-dir build --output-on-failure
 
   # The pacman package, built by the PKGBUILD from this checkout (so it

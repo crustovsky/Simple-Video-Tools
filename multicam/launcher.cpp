@@ -108,11 +108,13 @@ std::string run_launcher(const std::string &smoke_ppm) {
     std::vector<std::string> recordings;
     std::string project_path, error, result;
 
-    std::future<std::string> work;  // error text; empty on success
     std::atomic<bool> cancel{false};
     std::atomic<int> done{0}, total{0};
     std::mutex mutex;
     std::string label;
+    // After what its worker uses, so that it is destroyed (and waited
+    // for) before them if this function is left by an exception.
+    std::future<std::string> work;  // error text; empty on success
 
     int frames = 0;
     while (!window.should_close() && result.empty()) {
@@ -192,11 +194,12 @@ std::string run_launcher(const std::string &smoke_ppm) {
                                 std::lock_guard<std::mutex> lock(mutex);
                                 label = l;
                             },
-                            &cancel);
-                    } catch (const cutter::ExportCancelled &) {
-                        return std::string("Cancelled.");
+                            &cancel, true /* the dialog asked */);
                     } catch (const std::exception &e) {
-                        return std::string(e.what());
+                        // Sync and probing report a cancel as an error
+                        // of their own; say it the same way for all.
+                        return cancel ? std::string("Cancelled.")
+                                      : std::string(e.what());
                     }
                     return std::string();
                 });
@@ -248,6 +251,28 @@ std::string run_launcher(const std::string &smoke_ppm) {
     if (dialogs)
         NFD_Quit();
     return result;
+}
+
+void show_error(const std::string &text) {
+    ui::Window window("multicam", "multicam", 640, 240);
+    while (!window.should_close()) {
+        window.begin_frame();
+        const ImGuiViewport *vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(vp->WorkPos);
+        ImGui::SetNextWindowSize(vp->WorkSize);
+        ImGui::Begin("error", nullptr,
+                     ImGuiWindowFlags_NoDecoration |
+                         ImGuiWindowFlags_NoSavedSettings);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+        if (ImGui::Button("Close"))
+            window.set_should_close(true);
+        ImGui::End();
+        window.render();
+        window.swap();
+    }
 }
 
 }  // namespace multicam

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -35,9 +36,13 @@ std::vector<Piece> plan_pieces(const Project &p);
 // progress(done, total, label) counts output frames. Throws
 // cutter::ExportCancelled when *cancel fires, std::runtime_error on
 // anything else; a failed export leaves no output file.
+//
+// More than `join_limit` parts are laid end to end in one file before
+// the join (see join_inputs in export.cpp); tests lower it.
 void export_programme(const Project &p, const std::string &project_dir,
                       const std::string &out_path,
                       const Progress &progress = nullptr,
-                      const std::atomic<bool> *cancel = nullptr);
+                      const std::atomic<bool> *cancel = nullptr,
+                      size_t join_limit = 200);
 
 }  // namespace multicam

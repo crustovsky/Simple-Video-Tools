@@ -34,6 +34,9 @@ public:
 
     // Print queued log messages; false once mpv has shut itself down.
     bool pump_events();
+    // What mpv said when a file last failed to load or play, once; empty
+    // when nothing has failed since the last call.
+    std::string take_error();
 
     // Shorthands over the client API.
     void command(std::vector<std::string> args);
@@ -47,6 +50,7 @@ private:
     mpv_render_context *render_ = nullptr;
     unsigned fbo_ = 0, tex_ = 0;
     int w_ = 0, h_ = 0;
+    std::string error_;
 };
 
 }  // namespace ui

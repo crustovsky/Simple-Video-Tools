@@ -55,17 +55,35 @@ void print(const multicam::Project &p) {
     }
 }
 
-int run(const std::vector<std::string> &args) {
-    if (args.empty()) {
-        const std::string project = multicam::run_launcher("");
+// The windowed runs: started from a desktop, where stderr goes nowhere,
+// so a failure (a project that will not load, a missing recording) gets
+// a window of its own.
+int run_windowed(const std::string &project_or_empty) {
+    try {
+        const std::string project = project_or_empty.empty()
+                                        ? multicam::run_launcher("")
+                                        : project_or_empty;
         return project.empty() ? 0 : multicam::run_app(project, "", "");
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "multicam: %s\n", e.what());
+        try {
+            multicam::show_error(e.what());
+        } catch (const std::exception &) {
+            // No display either: stderr above is all there is.
+        }
+        return 1;
     }
+}
+
+int run(const std::vector<std::string> &args) {
+    if (args.empty())
+        return run_windowed("");
     if (args.size() == 2 && args[0] == "--smoke") {
         multicam::run_launcher(args[1]);
         return 0;
     }
     if (args.size() == 1 && args[0].ends_with(".json"))
-        return multicam::run_app(args[0], "", "");
+        return run_windowed(args[0]);
     if ((args.size() == 3 || args.size() == 4) && args[1] == "--smoke")
         return multicam::run_app(args[0], args[2],
                                  args.size() == 4 ? args[3] : "");

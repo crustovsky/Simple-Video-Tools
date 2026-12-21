@@ -131,13 +131,15 @@ std::string hash_hex(const std::string &text) {
     return buf;
 }
 
-std::string file_key(const std::string &path) {
-    struct stat st{};
-    if (stat(path.c_str(), &st) != 0)
-        throw std::runtime_error("Cannot read " + path);
-    return path + "|" + std::to_string(st.st_size) + "|" +
-           std::to_string(st.st_mtim.tv_sec) + "." +
-           std::to_string(st.st_mtim.tv_nsec);
+std::string file_key(const std::string &path,
+                     const std::string &project_dir) {
+    std::error_code ec;
+    const std::uintmax_t size = fs::file_size(path, ec);
+    if (ec)
+        throw std::runtime_error("Cannot read " + path +
+                                 " (moved, or its drive not connected?)");
+    return fs::path(path).lexically_relative(project_dir).generic_string() +
+           "|" + std::to_string(size);
 }
 
 std::string fit_filter(int width, int height) {
@@ -193,14 +195,14 @@ ProxySet proxy_paths(const Project &p, const Grid &g,
         set.video.push_back(
             s.has_video
                 ? in_dir(s.id + "-" +
-                         hash_hex(file_key(s.path) + "|" + tile + "|" +
+                         hash_hex(file_key(s.path, project_dir) + "|" + tile + "|" +
                                   fmt("%.9f", s.rate)) +
                          ".mkv")
                 : "");
     if (const Source *master = p.source(p.master_audio))
         set.audio = in_dir(
             master->id + "-" +
-            hash_hex(file_key(master->path) + "|" +
+            hash_hex(file_key(master->path, project_dir) + "|" +
                      fmt("%.9f", master->rate) + "|" +
                      fmt("%.6f", global_time(*master, 0.0)) + "|" +
                      std::to_string(programme_frames(p)) + "@" +

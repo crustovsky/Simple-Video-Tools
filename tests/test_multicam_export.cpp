@@ -14,6 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "export.h"
+#include "support.h"
 #include "paths.h"
 #include "project.h"
 #include "subprocess.h"
@@ -80,23 +81,20 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
         ffmpeg = paths::binary_path("ffmpeg");
         ffprobe = paths::binary_path("ffprobe");
     } catch (const std::exception &) {
-        SKIP("ffmpeg/ffprobe not found");
+        SKIP_UNLESS_REQUIRED("ffmpeg/ffprobe not found");
     }
-    const fs::path dir = fs::temp_directory_path() /
-                         ("multicam_export_test_" +
-                          std::to_string(std::rand()));
-    fs::create_directories(dir);
-    struct Cleanup {
-        fs::path dir;
-        ~Cleanup() {
-            std::error_code ec;
-            fs::remove_all(dir, ec);
-        }
-    } cleanup{dir};
+    const support::TmpDir tmp("multicam-export-test");
+    const fs::path &dir = tmp.path;
+    bool generating = true;
     auto run = [&](std::vector<std::string> cmd) {
         const subprocess::RunResult r = subprocess::run(cmd);
+        // Building the test media may fail for want of an encoder; once
+        // the code under test has run, a failing command is a failure.
+        if (r.status != 0 && generating)
+            SKIP_UNLESS_REQUIRED("could not run " + subprocess::join(cmd) +
+                                 ": " + r.err);
         if (r.status != 0)
-            SKIP("could not run " + subprocess::join(cmd) + ": " + r.err);
+            FAIL("could not run " + subprocess::join(cmd) + ": " + r.err);
         return r.out;
     };
     // Frame N is black with a white bar three pixels wide at x = 3N. A
@@ -120,6 +118,7 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
     run({ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
          "sine=f=440:d=4", (dir / "rec.wav").string()});
 
+    generating = false;
     Project p = multicam::import_sources({
         {"", (dir / "rec.wav").string()},
         {"A", (dir / "a.mp4").string()},
@@ -154,8 +153,10 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
             return {'B', n >= 25 && n < 75 ? n - 25.0
                          : n >= 80         ? n - 80.0
                                            : -1};
-        // 60 frames at 30 fps from -0.5 s: gone after 1.5 s.
-        return {'C', n < 37 ? (n / 25.0 + 0.5) * 30 : -1};
+        // 60 frames at 30 fps from -0.5 s: gone after 1.5 s. Its clock
+        // rate says how fast its own time runs against the programme's.
+        const double t = (n / 25.0 + 0.5) * p.sources[4].rate;
+        return {'C', t < 2.0 - 1e-9 && n < 37 ? t * 30 : -1};
     };
     // Each frame's bar position (centre of the bright columns), or -1.
     auto bars = [&](const std::string &video) {
@@ -284,6 +285,25 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
     CHECK(kept == static_cast<int>(before.size()));
     // Only B's last stretch changed (it now runs four frames longer).
     CHECK(after.size() == before.size() + 1);
+
+    // A long edit has more parts than the join can be handed at once
+    // and goes through one file first: the same result, and the cached
+    // parts it read are still there afterwards.
+    const std::string out3 = (dir / "out3.mp4").string();
+    multicam::export_programme(p, dir.string(), out3, nullptr, nullptr, 2);
+    check_video(p, out3);
+    CHECK(cache() == after);
+    for (const auto &e : fs::directory_iterator(dir))
+        CHECK(e.path().filename().string().rfind(".multicam-export", 0) != 0);
+
+    // A camera whose clock runs at another speed: its pieces follow that
+    // speed all the way through, not only at their first frame. (Far
+    // more than a real clock is off, so that a few frames show it.)
+    p.sources[4].rate = 1.5;
+    const std::string out4 = (dir / "out4.mp4").string();
+    multicam::export_programme(p, dir.string(), out4);
+    check_video(p, out4);
+    p.sources[4].rate = 1.0;
 
     // Refusals leave nothing behind.
     CHECK_THROWS(multicam::export_programme(
