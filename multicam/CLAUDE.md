@@ -25,20 +25,29 @@ Out of scope (do not add):
 
 ## Status
 
-Milestone 1 is done: import, probe, device grouping, sync, project file,
-tests, driven from a command line. There is no UI yet.
+Milestones 1 and 2 are done: import, sync, project file, proxies, and a
+window that plays the grid in sync. No editing or export yet.
 
 ```sh
 multicam import play.multicam.json rec/take.wav camA/*.MP4 phone=clip.mov
 multicam show play.multicam.json
+multicam proxies play.multicam.json      # optional; the editor does it too
+multicam play.multicam.json              # the editor
+multicam play.multicam.json --smoke out.ppm
 ```
+
+`--smoke` keeps the window hidden, builds proxies, plays 90 frames, writes
+the last window frame as a PPM and exits. Use it to look at the UI after a
+change.
 
 Modules:
 - `fft.h`: radix-2 FFT. Deliberately not a dependency.
 - `sync.{h,cpp}`: audio decode and `align()`.
 - `project.{h,cpp}`: the data model, time mapping, coverage, import,
   placement on the timeline, project file.
-- `main.cpp`: the CLI. Becomes the app's entry point in milestone 2.
+- `proxy.{h,cpp}`: proxy cache, the mpv EDL, the stacking graph.
+- `app.{h,cpp}`: the editor window (uses `ui/`).
+- `main.cpp`: entry point and the shell subcommands.
 
 ## Workflow
 
@@ -146,7 +155,7 @@ audio stream would otherwise read as early).
 - If no single source covers the whole event, chaining offsets through
   overlapping clips is v2.
 
-## Proxies (milestone 2)
+## Proxies
 
 Built on import, cached in `proxies/` next to the project, keyed by a hash
 of the source file plus the proxy settings. Preview only, never exported.
@@ -156,45 +165,50 @@ of the source file plus the proxy settings. Preview only, never exported.
 - Every proxy has the same tile size (e.g. 960x540), scaled and padded,
   rotation applied. Smaller tiles when there are more than four angles.
 - H.264 with a short GOP (`-g 12`) for fast seeking.
-- Timestamps start at 0 and keep the source's duration.
+- Timestamps start at 0 (`fps=...:start_time=0` pads a video stream that
+  starts late), so proxy time is source time over `rate`.
 - The source's `rate` is baked in (`setpts`), so an hour-long angle
   doesn't drift by frames in the preview.
-- Video only. The master audio gets its own audio-only proxy.
+- Video only. The master audio becomes one FLAC on the programme's
+  clock, starting at global 0 and exactly the programme long.
+- A clip sits on the nearest output frame, so an angle can be up to half
+  a frame off in the preview. The export maps time exactly.
 
-## Preview (milestone 2; verified on mpv 0.42)
+## Preview (verified on mpv 0.42)
 
 Use **one** libmpv instance. Never one player per angle: separate
 instances have separate clocks and drift apart.
 
-Generate an EDL with one `!new_stream` per device and one for the master
-audio. Use a source `start` offset for a device that started early, a
-black filler segment for one that started late or for gaps between clips,
-and trailing filler so a finished clip shows black instead of freezing.
+`edl_text()` writes an EDL with one `!new_stream` per device and one for
+the master audio: a source `start` offset for a device that started
+early, black filler for one that started late and between clips, and
+trailing filler so a finished clip shows black instead of freezing.
+`lavfi_graph()` stacks them: `[vid1][vid2][vid3]xstack=...[vo];
+[aid1]anull[ao]`.
 
-```
-# mpv EDL v0
-A.mkv
-!new_stream
-black.mkv,0,3
-B.mkv
-black.mkv,0,5
-!new_stream
-C.mkv,2
-!new_stream
-master.wav
-```
+Two rules the end-to-end test forced; break either and the grid runs
+frames late:
 
-Stack with `lavfi-complex` and route only the master audio:
-`[vid1][vid2][vid3]hstack=inputs=3[vo];[aid4]anull[ao]` (`xstack` for a
-grid). Rendered with `mpv --o` from clips with burnt-in global timecode:
-every tile was on the same frame at 1, 2.96, 3.04, 5, 8.96, 9.04 and
-11 s, across filler boundaries on both sides, and the output carried the
-master audio only.
+- **A change of file never sits exactly on a frame's timestamp.** Float
+  rounding then decides it, and mpv holds the old file one frame too
+  long. Boundaries sit 1 ms before their frame.
+- **Every stream stays on the frame grid across a change, filler
+  included.** A stream 1 ms out of step makes `xstack` emit extra frames.
+  So whatever follows a boundary is entered at its second frame, 1 ms
+  early. A clip therefore gives up its first frame in the preview, and
+  its last (a proxy can come out a frame short, and an entry running
+  past its file would pull everything after it earlier).
+
+Also:
 
 - Draw the active-tile highlight and the labels in ImGui over the video.
   Don't change `lavfi-complex` at runtime.
-- `lavfi-complex` needs CPU frames: software decoding, or copy-back.
-- Still to measure: decode load with 4-6 tiles.
+- `lavfi-complex` needs CPU frames, so `hwdec=no`.
+- One seek in flight at a time; the newest target wins.
+- A hidden window (smoke runs) must never swap buffers: on Wayland the
+  swap blocks for good, and so does every fork after it (the child waits
+  in the kernel on the inherited DRM fd).
+- Still to measure: decode load with 4-6 tiles on hour-long proxies.
 
 No program monitor in v1. Highlight the active tile while switching, and
 play cut segments by seeking the grid.
@@ -243,8 +257,10 @@ play cut segments by seeking the grid.
 - **Mapping and placement:** offset, rate, nudge; the change to the main
   camera's clock keeps every source's sync; frame-grid snapping; coverage;
   project file round-trip and validation.
-- **Preview (to add):** clips with burnt-in global time, rendered through
-  the EDL + stack with `mpv --o`, tiles checked at several times.
+- **Preview:** the EDL as text; and clips whose picture encodes the frame
+  number (a bar at x = 3N), proxied, rendered through the EDL + stack
+  with `mpv --o`, every tile checked on each of 100 output frames. A flat
+  grey level per frame does not survive a CRF 23 proxy; position does.
 - **Export (to add):** from a cut list, export, then compare frames at and
   around each cut with the originals at the mapped times. Pictures, not
   counts.
@@ -252,7 +268,7 @@ play cut segments by seeking the grid.
 ## Milestones
 
 1. ~~Import, probe, device grouping, sync, project JSON, tests~~ done
-2. Proxies, grid preview (EDL + lavfi-complex), the app window
+2. ~~Proxies, grid preview (EDL + lavfi-complex), the app window~~ done
 3. Live switching, cut track, tweaking, undo/redo
 4. Export (smart-render main camera, re-encode others, join, master audio)
 

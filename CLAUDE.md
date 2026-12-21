@@ -9,8 +9,11 @@ does one job well and they chain through plain files.
   single-track timeline, export losslessly where possible. Released.
 - `multicam/`: Simple Multicam Editor. Sync several recordings of one
   event, switch between angles, export one full-length edit. In progress.
-- `core/`: what the tools share. Binary lookup, subprocesses, probe, the
-  smart-render export.
+- `core/`: what the tools share without a UI. Binary lookup,
+  subprocesses, probe, the smart-render export.
+- `ui/`: the window (GLFW + ImGui, fractional scaling) and the mpv video
+  view. multicam uses it; the trimmer still has its own copy of the same
+  code in `trimmer/main.cpp` and should move over in a hand-tested change.
 
 Pipeline: `multicam -> full-length edit -> trimmer (optional) -> final`.
 
@@ -43,8 +46,8 @@ cmake -B build -G Ninja && cmake --build build
 ctest --test-dir build
 ```
 
-Targets: `svt_core` (core/), `trimmer_core` + `trimmer`, `multicam_core` +
-`multicam`. Tests live in `tests/`: `trimmer_tests`, `multicam_tests`, and
+Targets: `svt_core` (core/), `svt_ui` (ui/), `trimmer_core` + `trimmer`,
+`multicam_core` + `multicam`. Tests live in `tests/`: `trimmer_tests`, `multicam_tests`, and
 `export_e2e` (`tests/e2e.sh` + `tests/e2e_export.cpp`).
 
 Code moves into `core/` only when a second tool actually needs it. Keep
