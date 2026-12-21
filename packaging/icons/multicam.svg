@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- Same tile, grid, palette and playhead as the trimmer's icon. Where
+       the trimmer shows one track with a gap cut out of it, this shows
+       three cameras and the programme stepping between them, with the
+       playhead parked on a cut. -->
+  <rect x="0.5" y="0.5" width="23" height="23" rx="4.5" fill="#1e1e22"/>
+  <g fill="#2d2d32">
+    <rect x="3" y="8.6" width="18" height="2.7"/>
+    <rect x="3" y="11.9" width="18" height="2.7"/>
+    <rect x="3" y="15.2" width="18" height="2.7"/>
+  </g>
+  <rect x="3" y="8.6" width="5" height="2.7" fill="#6ea5e6"/>
+  <rect x="8" y="11.9" width="4.25" height="2.7" fill="#dca34a"/>
+  <rect x="12.25" y="15.2" width="4.75" height="2.7" fill="#6abe78"/>
+  <rect x="17" y="8.6" width="4" height="2.7" fill="#6ea5e6"/>
+  <g fill="#eb5a50">
+    <rect x="11.7" y="4.5" width="1.1" height="15"/>
+    <path d="M9.9 4.5h4.7l-2.35 2.8z"/>
+  </g>
+</svg>

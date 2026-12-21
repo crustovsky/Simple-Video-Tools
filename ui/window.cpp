@@ -1,6 +1,8 @@
 #include "window.h"
 
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -75,6 +77,14 @@ bool Window::should_close() const {
     return glfwWindowShouldClose(win_);
 }
 
+void Window::set_should_close(bool close) {
+    glfwSetWindowShouldClose(win_, close ? GLFW_TRUE : GLFW_FALSE);
+}
+
+void Window::set_title(const std::string &title) {
+    glfwSetWindowTitle(win_, title.c_str());
+}
+
 void Window::begin_frame() {
     glfwPollEvents();
     // Effective UI scale: content scale over framebuffer scale. On
@@ -121,8 +131,11 @@ void Window::swap() {
     // kernel waits for the GPU queue on the DRM fd the child inherits).
     if (visible_)
         glfwSwapBuffers(win_);
-    else
+    else {
         glFinish();
+        // Nothing paces a hidden window; don't spin a core.
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    }
 }
 
 float Window::framebuffer_scale() const {

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <string>
+
 #include <imgui.h>
 
 struct GLFWwindow;
@@ -22,6 +24,8 @@ public:
 
     GLFWwindow *handle() const { return win_; }
     bool should_close() const;
+    void set_should_close(bool close);
+    void set_title(const std::string &title);
 
     // Poll events and start an ImGui frame at the right UI scale.
     void begin_frame();

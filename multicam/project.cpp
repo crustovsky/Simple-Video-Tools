@@ -129,7 +129,7 @@ Source probe_source(const std::string &path) {
     subprocess::RunResult r = subprocess::run({
         paths::binary_path("ffprobe"), "-v", "error", "-show_entries",
         "format=duration,start_time:"
-        "stream=codec_type,r_frame_rate,width,height:"
+        "stream=codec_type,r_frame_rate,width,height,color_transfer:"
         "stream_disposition=attached_pic:stream_side_data=rotation",
         "-of", "json", path});
     if (r.status != 0)
@@ -156,6 +156,7 @@ Source probe_source(const std::string &path) {
                            s.fps_den);
             s.width = st.value("width", 0);
             s.height = st.value("height", 0);
+            s.color_transfer = st.value("color_transfer", "");
             for (const json &sd : st.value("side_data_list", json::array()))
                 if (sd.contains("rotation") &&
                     std::lround(std::abs(number(sd, "rotation"))) % 180 ==
@@ -326,7 +327,8 @@ std::string to_json(const Project &p, const std::string &dir) {
               {"fps", std::to_string(s.fps_num) + "/" +
                           std::to_string(s.fps_den)},
               {"width", s.width},
-              {"height", s.height}}},
+              {"height", s.height},
+              {"color_transfer", s.color_transfer}}},
             {"offset", s.offset},
             {"rate", s.rate},
             {"confidence", s.confidence},
@@ -393,6 +395,7 @@ Project from_json(const std::string &text, const std::string &dir) {
                            s.fps_den);
             s.width = probe.at("width").get<int>();
             s.height = probe.at("height").get<int>();
+            s.color_transfer = probe.value("color_transfer", "");
             s.offset = j.at("offset").get<double>();
             s.rate = j.at("rate").get<double>();
             s.confidence = j.at("confidence").get<double>();
@@ -463,6 +466,18 @@ Project load(const std::string &path) {
     return from_json(
         text.str(),
         fs::absolute(path).lexically_normal().parent_path().string());
+}
+
+Project create_project(
+    const std::vector<std::pair<std::string, std::string>> &inputs,
+    const std::string &project_path, const Progress &progress,
+    const std::atomic<bool> *cancel) {
+    if (std::filesystem::exists(project_path))
+        throw std::runtime_error(project_path + " already exists.");
+    Project p = import_sources(inputs);
+    sync_sources(p, progress, cancel);
+    save(p, project_path);
+    return p;
 }
 
 }  // namespace multicam

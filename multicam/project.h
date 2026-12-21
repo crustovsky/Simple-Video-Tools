@@ -37,6 +37,7 @@ struct Source {
     double start_time = 0.0;
     int fps_num = 0, fps_den = 1;
     int width = 0, height = 0;  // as displayed, rotation applied
+    std::string color_transfer;  // e.g. "bt709", "arib-std-b67" (HLG)
 
     // Placement: source_time = (t - offset) * rate + nudge.
     double offset = 0.0;      // global time of the source's first frame
@@ -105,6 +106,14 @@ using Progress =
 // timeline. Sources that can't be aligned keep confidence 0.
 void sync_sources(Project &p, const Progress &progress = nullptr,
                   const std::atomic<bool> *cancel = nullptr);
+
+// Import, sync and save in one go: what "new project" means. Inputs are
+// {device, path} as for import_sources. Refuses to overwrite an existing
+// project file. Returns the project it saved.
+Project create_project(
+    const std::vector<std::pair<std::string, std::string>> &inputs,
+    const std::string &project_path, const Progress &progress = nullptr,
+    const std::atomic<bool> *cancel = nullptr);
 
 // The pure half of sync_sources: turn alignments against the reference
 // (keyed by source id; the reference itself needs no entry) into
