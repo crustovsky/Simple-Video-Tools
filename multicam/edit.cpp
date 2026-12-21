@@ -71,7 +71,12 @@ void record_pass(Project &p, const std::vector<Cut> &switches, int stop) {
     out.insert(out.end(), switches.begin(), switches.end());
     // The cut back is the pass's own, so it is only made where the
     // angle really changes. Cuts the user placed are never dropped.
-    if (stop < programme_frames(p) && resume != switches.back().angle)
+    // (One already sitting on the stop frame is the user's and stays.)
+    const bool cut_there =
+        std::any_of(p.cuts.begin(), p.cuts.end(),
+                    [&](const Cut &c) { return c.frame == stop; });
+    if (stop < programme_frames(p) &&
+        (cut_there || resume != switches.back().angle))
         out.push_back({stop, resume});
     for (const Cut &c : p.cuts)
         if (c.frame > stop)

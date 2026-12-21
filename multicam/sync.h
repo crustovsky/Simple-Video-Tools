@@ -29,8 +29,9 @@ struct Alignment {
     // other_time = (ref_time - offset) * rate, all in seconds.
     double offset = 0.0;
     double rate = 1.0;
-    // Median over the fine windows of peak / next-best peak; 0 when there
-    // was nothing to correlate.
+    // Peak / next-best peak of the fine windows: the median of those
+    // that matched when a quarter or more did, else of all of them. 0
+    // when there was nothing to correlate.
     double confidence = 0.0;
     int windows = 0;  // fine windows used; 0 means the offset is coarse
 };
@@ -41,8 +42,9 @@ struct Alignment {
 std::vector<float> decode_audio(const std::string &path, double start_time,
                                 const std::atomic<bool> *cancel = nullptr);
 
-// Locate `other` on `ref`'s timeline. The rate is only fitted when the
-// agreeing windows span at least a minute; shorter clips get rate 1.
+// Locate `other` on `ref`'s timeline. The rate is only fitted when six
+// or more agreeing windows span at least a minute and it comes out
+// within 500 ppm; otherwise it is 1.
 Alignment align(const std::vector<float> &ref,
                 const std::vector<float> &other,
                 const std::atomic<bool> *cancel = nullptr);

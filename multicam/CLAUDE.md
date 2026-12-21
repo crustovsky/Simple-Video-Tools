@@ -44,7 +44,8 @@ multicam play.multicam.json --smoke out.ppm ["KEYS"]
 `--smoke` is the UI's self-test: the window stays hidden and the last
 frame drawn is written as a PPM. Without KEYS it plays three seconds.
 With KEYS it runs a script: a number waits that many milliseconds,
-`click@X,Y` clicks, anything else is a key (`space`, `2`, `comma`,
+`click@X,Y` clicks, `rclick@X,Y` right-clicks, `close` asks the window
+to close, anything else is a key (`space`, `2`, `comma`,
 `shift+period`, `ctrl+s`, `f2`, ...), e.g.
 `"home 300 space 3000 2 2000 1 1500 space 300 ctrl+s 300"`. Then read the
 saved project and the screenshot. This is how every interaction below was
@@ -177,16 +178,23 @@ audio stream would otherwise read as early).
 1. **Coarse:** onset envelope at 100 Hz (the rise in RMS level per 10 ms),
    cross-correlated over the full range. It only says where to look.
 2. **Fine:** GCC-PHAT in up to 100 windows of about 8 s spread across the
-   overlap, each searched ±0.5 s around the coarse lag, with parabolic
-   sub-sample interpolation. A Theil-Sen line through the per-window lags
+   overlap, each searched ±0.5 s around the median of the last few good
+   windows' lags (the coarse lag to begin with, so the search follows
+   the drift over a long recording), with parabolic sub-sample
+   interpolation. A Theil-Sen line through the per-window lags
    gives offset and clock rate together.
 
 - Windows are short on purpose: a 50 ppm clock difference smears a 30 s
   window's peak by 12 samples.
-- **Rate** is fitted only when the good windows span a minute or more.
-  Shorter clips get rate 1.
-- **Confidence** is the median over the fine windows of peak / next-best
-  peak. Below `audiosync::MIN_CONFIDENCE` (3.0) the source is flagged. The
+- **Rate** is fitted only when six or more good windows span a minute or
+  more, and only kept if it comes out within 500 ppm: clocks differ by
+  tens of ppm, so more than that is a bad fit, not a clock. Otherwise
+  rate 1.
+- The first 10 ms of a file never counts as an onset (a rise from
+  nothing would give every file one, and those line up).
+- **Confidence** is peak / next-best peak of the fine windows: the median
+  of the windows that matched when a quarter or more did (so a recording
+  that is silent half the time is not flagged), else of all. Below `audiosync::MIN_CONFIDENCE` (3.0) the source is flagged. The
   coarse peak is not a confidence: two unrelated recordings that both
   start with a click line up on it. The threshold was set on synthetic
   audio (unrelated about 1, matched 15+); a reverberant hall will sit
@@ -198,10 +206,31 @@ audio stream would otherwise read as early).
 - If no single source covers the whole event, chaining offsets through
   overlapping clips is v2.
 
+## What the editor does when things go wrong
+
+- A project that will not load, or a recording that is missing at start:
+  a window says so (`show_error`), since stderr goes nowhere on a
+  desktop.
+- A recording that goes missing mid-session (a drive unplugged), a
+  failed or cancelled preview build, or mpv refusing what it was given
+  (`MpvView::take_error`): the status line says why, the session and its
+  cuts stay, and "Try the preview again" appears.
+- Closing the window during an export asks first; it used to cancel the
+  export silently.
+- `Job`'s future is its last member so that it is destroyed, and its
+  worker waited for, before the state the worker uses.
+
 ## Proxies
 
-Built on import, cached in `proxies/` next to the project, keyed by a hash
-of the source file plus the proxy settings. Preview only, never exported.
+Built when the editor opens the project (not at import), cached in
+`proxies/` next to the project. Preview only, never exported.
+
+Cache keys (`file_key`) are the file's path **relative to the project**
+and its size, plus tile size, frame rate and clock rate. Not the
+absolute path and not the mtime: a project folder that is moved, or
+copied to another machine, keeps its preview copies and rendered parts.
+The encoder settings are not in the proxy key; change `proxy.cpp`'s
+encode line and old proxies must be deleted by hand.
 
 - Constant frame rate at the project fps. Phones record variable frame
   rate, so this step matters.
@@ -272,8 +301,9 @@ tile the programme exactly. Then, per piece:
 - **Other angles:** re-encoded with `core/`'s matched parameters
   (`encode_args` from the main camera's longest clip), forced to the
   output rate, scaled and padded to the output size. Seeks to the mapped
-  start; the rate is ignored within a piece (50 ppm over a minute is
-  3 ms). If the clip runs out early its last frame is held, so a part is
+  start and runs at the clip's clock rate from there (`setpts=PTS/rate`,
+  as in the proxies): a piece can be half an hour long, and 50 ppm over
+  that is two frames. If the clip runs out early its last frame is held, so a part is
   never short.
 - **No picture:** black.
 - **HDR into SDR:** a PQ or HLG clip in an SDR programme is tone mapped
@@ -282,7 +312,12 @@ tile the programme exactly. Then, per piece:
   SDR into an HDR programme is refused.
 
 Every part is a video-only MPEG-TS file of an exact frame count
-(`-frames:v`), and they are joined with the `concat:` protocol. Three
+(`-frames:v`), and they are joined with the `concat:` protocol. That
+protocol opens every file at once and takes them in one argument, so
+past 200 parts (`join_limit`) they are first laid end to end in one
+file, which is byte for byte what the protocol would read; 1,000 parts
+hit the common 1,024 open-file limit and 2,500 the 128 KiB argument
+limit, both only after all the rendering. Three
 things about that join, all found by testing (the first two are findings
 12 and 13 in `core/CLAUDE.md`, which bit the trimmer as well):
 

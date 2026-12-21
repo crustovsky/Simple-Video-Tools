@@ -13,6 +13,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <epoxy/gl.h>
@@ -98,11 +99,16 @@ std::string timecode(int frame, double fps) {
 struct Job {
     using Work = std::function<void(const Progress &,
                                     const std::atomic<bool> *)>;
-    std::future<std::string> result;  // error text; empty on success
     std::atomic<bool> cancel{false};
     std::atomic<int> done{0}, total{0};
     std::mutex mutex;
     std::string label;
+    // Last, so it is destroyed first: its destructor waits for the
+    // worker, which uses everything above.
+    std::future<std::string> result;  // error text; empty on success
+
+    // Leaving by an exception must not wait out a whole render.
+    ~Job() { cancel = true; }
 
     void start(Work work, std::string cancelled) {
         cancel = false;
@@ -192,7 +198,7 @@ namespace {
 // Smoke runs can drive the UI: a script of key names and waits, e.g.
 // "500 2 800 1 space up comma 3000 ctrl+s". A number waits that many
 // milliseconds; "click@X,Y" clicks there and "rclick@X,Y" right-clicks
-// (window coordinates); anything
+// (window coordinates); "close" asks the window to close; anything
 // else is a key press, with optional ctrl+ and shift+ in front.
 class Script {
 public:
@@ -206,6 +212,8 @@ public:
         }
     }
     bool done() const { return next_ >= steps_.size() && !held_; }
+    // True once after a "close" step.
+    bool take_close() { return std::exchange(close_, false); }
 
     // Call once per UI frame, before the frame begins.
     void tick() {
@@ -224,6 +232,10 @@ public:
         if (next_ >= steps_.size() || now < wake_)
             return;
         std::string step = steps_[next_++];
+        if (step == "close") {  // as if the window's close button
+            close_ = true;
+            return;
+        }
         if (std::isdigit(static_cast<unsigned char>(step[0])) &&
             step.size() > 1) {
             wake_ = now + std::chrono::milliseconds(std::stoi(step));
@@ -283,6 +295,7 @@ private:
     bool held_ = false;
     ImGuiKey key_ = ImGuiKey_None;
     int button_ = ImGuiMouseButton_Left;
+    bool close_ = false;
     std::chrono::steady_clock::time_point wake_{};
 };
 
@@ -306,6 +319,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     const std::string dir =
         fs::absolute(project_path).lexically_normal().parent_path().string();
     const Grid grid = grid_for(project);
+    // Throws when a recording is missing; main() shows that in a window.
     ProxySet proxies = proxy_paths(project, grid, dir);
     const double fps = project.fps();
     const int second = std::max(1, static_cast<int>(std::lround(fps)));
@@ -344,6 +358,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     std::string export_path;
     bool want_export = false;
     bool loaded = false;      // mpv has a preview to show
+    bool build_failed = false;  // the last preview build did; offer a retry
     bool stale = false;       // a nudge changed what the preview must show
     int reload_frame = 0;     // where to come back after a rebuild
 
@@ -385,10 +400,26 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     while (!window.should_close() || ask_close) {
         if (scripted && loaded)
             script.tick();
+        if (script.take_close())
+            window.set_should_close(true);
         window.begin_frame();
         if (!view.pump_events())
             break;
-        if (window.should_close() && dirty && !smoke) {
+        // mpv could not open or play what it was given (a preview copy
+        // deleted under it, a graph it rejects).
+        if (const std::string error = view.take_error(); !error.empty()) {
+            loaded = false;
+            build_failed = true;
+            say("The preview could not be played: " + error, true);
+            if (smoke && !scripted) {
+                std::fprintf(stderr, "multicam: %s\n", error.c_str());
+                return 1;
+            }
+        }
+        // Closing asks first while there is something to lose: unsaved
+        // cuts, or an export that closing would cancel.
+        if (window.should_close() && (dirty || exporting.running()) &&
+            (!smoke || scripted)) {
             window.set_should_close(false);
             ask_close = true;
         }
@@ -400,6 +431,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         // --- preview (re)builds ----------------------------------------
         if (build.result.valid() && !build.running()) {
             const std::string error = build.result.get();
+            build_failed = !error.empty();
             if (!error.empty()) {
                 say(error, true);
                 if (smoke) {
@@ -552,15 +584,21 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         // the audio if it was the master that moved.
         if (stale && !busy && paused) {
             stale = false;
-            const ProxySet next = proxy_paths(project, grid, dir);
-            total_frames = std::max(1, programme_frames(project));
-            view1 = std::min(view1, static_cast<double>(total_frames));
-            proxies = next;
-            reload_frame = std::min(frame, total_frames - 1);
-            target = -1;
-            want_seek = false;
-            start_build();
-            say("Updating the preview...");
+            try {
+                // Throws when a recording has gone missing (a drive
+                // unplugged): say so and keep the session and its cuts.
+                proxies = proxy_paths(project, grid, dir);
+                total_frames = std::max(1, programme_frames(project));
+                view1 = std::min(view1, static_cast<double>(total_frames));
+                reload_frame = std::min(frame, total_frames - 1);
+                target = -1;
+                want_seek = false;
+                start_build();
+                say("Updating the preview...");
+            } catch (const std::exception &e) {
+                build_failed = true;
+                say(e.what(), true);
+            }
         }
 
         // Edits made while a cut is replaying belong to that cut, not to
@@ -801,6 +839,13 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             show_help = !show_help;
         ImGui::SetItemTooltip("F1");
         ImGui::EndDisabled();
+        if (build_failed && !busy && !modal) {
+            ImGui::SameLine();
+            if (ImGui::Button("Try the preview again")) {
+                build_failed = false;
+                stale = true;
+            }
+        }
         ImGui::SameLine();
         ImGui::Text("  %s / %s", timecode(frame, fps).c_str(),
                     timecode(total_frames, fps).c_str());
@@ -1260,9 +1305,35 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         // --- modals -----------------------------------------------------
         if (busy)
             build.draw("Preparing the preview");
-        else if (exporting.running())
+        else if (exporting.running() && !ask_close)
             exporting.draw("Exporting");
-        if (ask_close) {
+        // One question at a time: first the export, then the cuts.
+        if (ask_close && exporting.running()) {
+            ImGui::OpenPopup("Export running");
+            ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always,
+                                    ImVec2(0.5f, 0.5f));
+            if (ImGui::BeginPopupModal("Export running", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize |
+                                           ImGuiWindowFlags_NoMove)) {
+                ImGui::TextUnformatted(
+                    "An export is running. Closing now cancels it.");
+                if (ImGui::Button("Keep exporting")) {
+                    ask_close = false;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel the export and close")) {
+                    exporting.cancel = true;
+                    ask_close = dirty;
+                    window.set_should_close(!dirty);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        } else if (ask_close && !dirty) {
+            // The export it was asked about has finished meanwhile.
+            ask_close = false;
+        } else if (ask_close) {
             ImGui::OpenPopup("Unsaved changes");
             ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always,
                                     ImVec2(0.5f, 0.5f));

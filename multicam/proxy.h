@@ -65,8 +65,11 @@ std::string programme_audio_filter(const Project &p, const Source &master);
 // Scale-and-pad filter fitting any picture into width x height.
 std::string fit_filter(int width, int height);
 
-// Identity of a file as far as a cache cares: path, size, mtime.
-std::string file_key(const std::string &path);
+// Identity of a file as far as a cache cares: where it is relative to
+// the project, and its size. Not the absolute path and not the mtime,
+// so a project folder that is moved or copied to another machine keeps
+// its preview copies and rendered parts. Throws when the file is gone.
+std::string file_key(const std::string &path, const std::string &project_dir);
 
 // 16 hex digits of FNV-1a: enough to tell cache entries apart.
 std::string hash_hex(const std::string &text);

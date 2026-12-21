@@ -19,6 +19,14 @@ constexpr long MIN_WINDOW = 1 << 13;  // 1 s: the least a short clip gets
 constexpr int SEARCH = SAMPLE_RATE / 2;          // fine search, +-0.5 s
 constexpr int MAX_WINDOWS = 100;
 constexpr double MIN_RATE_SPAN = 60.0;  // seconds between first/last window
+// A clock-speed fit needs enough agreeing windows that one locked on an
+// echo cannot tilt the line, and must come out as a clock could: device
+// clocks differ by tens of ppm, so anything far beyond that is a bad fit.
+constexpr size_t MIN_RATE_WINDOWS = 6;
+constexpr double MAX_RATE_ERROR = 500e-6;
+// At least this share of windows must agree for their own median to be
+// reported as the confidence (see align()).
+constexpr double GOOD_SHARE = 0.25;
 
 void check(const std::atomic<bool> *cancel) {
     if (cancel && cancel->load())
@@ -39,7 +47,10 @@ std::vector<double> envelope(const std::vector<float> &pcm) {
             sum += s * s;
         }
         const double rms = std::sqrt(sum / ENVELOPE_HOP);
-        env[i] = std::max(0.0, rms - prev);
+        // The first hop has nothing before it: counting it as a rise
+        // from silence would give every file an onset at its start,
+        // and two such onsets line up.
+        env[i] = i ? std::max(0.0, rms - prev) : 0.0;
         prev = rms;
         mean += env[i];
     }
@@ -124,9 +135,12 @@ struct WindowLag {
 };
 
 // GCC-PHAT lags for windows spread across the part of `other` that
-// overlaps `ref`, each searched +-0.5 s around the coarse lag. Windows
-// whose peak doesn't stand out are left out of the result; `scores`
-// gets every window's peak ratio, good or not.
+// overlaps `ref`, each searched +-0.5 s around where the last few good
+// windows put the lag (the coarse lag to begin with): the clocks drift
+// apart over a long recording, and a search fixed on one lag would lose
+// the late windows once the drift passed half a second. Windows whose
+// peak doesn't stand out are left out of the result; `scores` gets
+// every window's peak ratio, good or not.
 std::vector<WindowLag> window_lags(const std::vector<float> &ref,
                                    const std::vector<float> &other,
                                    long coarse, std::vector<double> &scores,
@@ -146,12 +160,16 @@ std::vector<WindowLag> window_lags(const std::vector<float> &ref,
         return lags;
     const int count = std::clamp(
         static_cast<int>((last - first) / window) + 1, 1, MAX_WINDOWS);
+    long centre = coarse;
+    std::vector<double> recent;  // the last few good lags, in samples
     for (int w = 0; w < count; w++) {
         check(cancel);
         const long start =
             count == 1 ? (first + last) / 2
                        : first + (last - first) * w / (count - 1);
-        const long ref_start = start + coarse - SEARCH;
+        const long ref_start = start + centre - SEARCH;
+        if (ref_start < 0 || ref_start + window + 2 * SEARCH > nref)
+            continue;  // drifted off the end of the reference
         const std::vector<double> r =
             correlate(ref.data() + ref_start, window + 2 * SEARCH,
                       other.data() + start, window, true);
@@ -161,7 +179,13 @@ std::vector<WindowLag> window_lags(const std::vector<float> &ref,
         if (p.score < MIN_CONFIDENCE)
             continue;
         const double lag =
-            static_cast<double>(coarse - SEARCH + p.lag) + p.fraction;
+            static_cast<double>(centre - SEARCH + p.lag) + p.fraction;
+        // Follow the median of the last few, so that one window locked
+        // on an echo cannot drag the search away.
+        recent.push_back(lag);
+        if (recent.size() > 5)
+            recent.erase(recent.begin());
+        centre = std::lround(median(recent));
         lags.push_back({(static_cast<double>(start) + window / 2.0) /
                             SAMPLE_RATE,
                         lag / SAMPLE_RATE});
@@ -173,7 +197,8 @@ std::vector<WindowLag> window_lags(const std::vector<float> &ref,
 // of pairwise slopes shrugs off the odd window that locked onto an echo.
 void fit_line(const std::vector<WindowLag> &lags, double &a, double &b) {
     b = 0.0;
-    if (lags.back().at - lags.front().at >= MIN_RATE_SPAN) {
+    if (lags.size() >= MIN_RATE_WINDOWS &&
+        lags.back().at - lags.front().at >= MIN_RATE_SPAN) {
         std::vector<double> slopes;
         for (size_t i = 0; i < lags.size(); i++)
             for (size_t j = i + 1; j < lags.size(); j++)
@@ -182,6 +207,8 @@ void fit_line(const std::vector<WindowLag> &lags, double &a, double &b) {
                                      (lags[j].at - lags[i].at));
         if (!slopes.empty())
             b = median(std::move(slopes));
+        if (std::abs(b) > MAX_RATE_ERROR)
+            b = 0.0;  // no clock is that far off: keep the offset only
     }
     std::vector<double> rest;
     for (const WindowLag &l : lags)
@@ -249,8 +276,21 @@ Alignment align(const std::vector<float> &ref,
     std::vector<double> scores;
     const std::vector<WindowLag> lags =
         window_lags(ref, other, lag, scores, cancel);
-    if (!scores.empty())
-        result.confidence = median(scores);
+    // A recording that is quiet for half its length has many windows
+    // with nothing to match and would read as a weak sync however well
+    // the rest agrees. When a fair share of windows agree, the
+    // confidence is theirs; otherwise it is everything's, which for
+    // unrelated material sits near 1.
+    if (!scores.empty()) {
+        std::vector<double> good;
+        for (double s : scores)
+            if (s >= MIN_CONFIDENCE)
+                good.push_back(s);
+        result.confidence =
+            good.size() >= 3 && good.size() >= GOOD_SHARE * scores.size()
+                ? median(std::move(good))
+                : median(scores);
+    }
     if (lags.empty())
         return result;
     double a = 0.0, b = 0.0;

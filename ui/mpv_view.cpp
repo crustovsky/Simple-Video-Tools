@@ -1,5 +1,7 @@
 #include "mpv_view.h"
 
+#include <utility>
+
 #include <atomic>
 #include <cstdio>
 #include <stdexcept>
@@ -129,10 +131,18 @@ bool MpvView::pump_events() {
         if (ev->event_id == MPV_EVENT_LOG_MESSAGE) {
             auto *m = static_cast<mpv_event_log_message *>(ev->data);
             std::fprintf(stderr, "mpv: [%s] %s", m->prefix, m->text);
+        } else if (ev->event_id == MPV_EVENT_END_FILE) {
+            auto *end = static_cast<mpv_event_end_file *>(ev->data);
+            if (end->reason == MPV_END_FILE_REASON_ERROR)
+                error_ = mpv_error_string(end->error);
         } else if (ev->event_id == MPV_EVENT_SHUTDOWN) {
             return false;
         }
     }
+}
+
+std::string MpvView::take_error() {
+    return std::exchange(error_, std::string());
 }
 
 void MpvView::command(std::vector<std::string> args) {
