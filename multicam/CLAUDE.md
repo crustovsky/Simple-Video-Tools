@@ -82,11 +82,12 @@ Modules:
    written into the cut list when playback stops, and at the stop point
    the angle that was there before resumes. A reaction offset (default
    0.2 s) moves each recorded cut earlier.
-   **Programme view** (Tab, or the toolbar button) shows the camera on
-   air alone, as the export will. It is the same grid picture cropped to
+   **Layout: output left, cameras right**, always both (the user's
+   call; don't make it a toggle). The output is the camera on air alone,
+   as the export will show it. It is the same grid picture cropped to
    one tile (`ImGui::Image` with UVs), so it cuts on the exact frame and
    costs no second player; its sharpness is the preview copies' tile
-   size, not the originals'. Every key works in both views.
+   size, not the originals'.
 4. **Tweak**, on the cut track, never on time. "The cut" is the one that
    starts the segment under the playhead:
    - Add a cut: a number while paused changes the angle from the playhead

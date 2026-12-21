@@ -80,7 +80,6 @@ const char *HELP =
     "Ctrl+Z           undo      Ctrl+Shift+Z / Ctrl+Y  redo\n"
     "Ctrl+S           save\n"
     "Ctrl+E           export the programme\n"
-    "Tab              the programme alone / all cameras\n"
     "F1 / F2          this list / sync and settings\n"
     "\n"
     "\"The cut\" is the one that starts the segment under the playhead.";
@@ -261,7 +260,7 @@ private:
             {"end", ImGuiKey_End},       {"comma", ImGuiKey_Comma},
             {"period", ImGuiKey_Period}, {"enter", ImGuiKey_Enter},
             {"delete", ImGuiKey_Delete}, {"f1", ImGuiKey_F1},
-            {"f2", ImGuiKey_F2},         {"tab", ImGuiKey_Tab},         {"s", ImGuiKey_S},
+            {"f2", ImGuiKey_F2},         {"s", ImGuiKey_S},
             {"y", ImGuiKey_Y},           {"e", ImGuiKey_E},           {"z", ImGuiKey_Z},
             {"backslash", ImGuiKey_Backslash}, {"equal", ImGuiKey_Equal},
             {"minus", ImGuiKey_Minus},
@@ -372,9 +371,6 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     bool drag_recorded = false;
 
     bool show_help = false, show_sync = false, ask_close = false;
-    // Tab: the camera on air alone, as the export will show it, instead
-    // of every camera side by side.
-    bool programme_view = false;
     std::chrono::steady_clock::time_point smoke_started{};
     Script script(smoke_script);
     const bool scripted = smoke && !smoke_script.empty();
@@ -715,8 +711,6 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     show_help = !show_help;
                 if (pressed(ImGuiKey_F2))
                     show_sync = !show_sync;
-                if (pressed(ImGuiKey_Tab))
-                    programme_view = !programme_view;
             }
         }
 
@@ -790,12 +784,6 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button(programme_view ? "All cameras" : "Programme"))
-            programme_view = !programme_view;
-        ImGui::SetItemTooltip(
-            "Switch between every camera side by side and the edit as it "
-            "will be exported (Tab)");
-        ImGui::SameLine();
         if (ImGui::Button("Sync & settings"))
             show_sync = !show_sync;
         ImGui::SetItemTooltip(
@@ -823,31 +811,48 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         ImVec2 avail = ImGui::GetContentRegionAvail();
         const ImVec2 area(avail.x, avail.y - bottom);
 
+        // One picture from mpv feeds both halves: the programme on the
+        // left is the tile on air, cropped out of the grid on the right,
+        // so it changes on the very frame the cut does. It is rendered
+        // for whichever half shows a tile larger, but no larger than the
+        // preview copies are.
+        const float gap = style.ItemSpacing.x;
+        const ImVec2 half((area.x - gap) / 2, area.y);
+        auto fit = [](ImVec2 box, float aspect) {
+            ImVec2 size(box.x, box.x / aspect);
+            if (size.y > box.y)
+                size = ImVec2(box.y * aspect, box.y);
+            return size;
+        };
+        const float tile_aspect = static_cast<float>(grid.tile_w) /
+                                  static_cast<float>(grid.tile_h);
+        const ImVec2 prog_size = fit(half, tile_aspect);
+        const ImVec2 grid_size =
+            fit(half, tile_aspect * grid.cols / grid.rows);
+        const ImVec2 area_pos = ImGui::GetCursorPos();
+        ImTextureID tex = 0;
+        if (half.x > 16 && half.y > 16) {
+            const float fb = window.framebuffer_scale();
+            const float want =
+                std::max(prog_size.x, grid_size.x / grid.cols) * fb;
+            const int tw = std::clamp(static_cast<int>(want), 1, grid.tile_w);
+            const int th = std::max(
+                1, static_cast<int>(std::lround(tw / tile_aspect)));
+            tex = view.texture(tw * grid.cols, th * grid.rows);
+        }
+
         // --- the programme: the camera on air, alone --------------------
-        // The same grid picture, cropped to one tile, so it changes on
-        // the very frame the cut does.
-        if (programme_view && area.x > 16 && area.y > 16) {
+        if (half.x > 16 && half.y > 16) {
             const std::string &device =
                 shown->cuts[cut_at(*shown, frame)].angle;
             size_t at = 0;
             while (at < grid.devices.size() && grid.devices[at] != device)
                 at++;
-            const float aspect = static_cast<float>(grid.tile_w) /
-                                 static_cast<float>(grid.tile_h);
-            ImVec2 size(area.x, area.x / aspect);
-            if (size.y > area.y)
-                size = ImVec2(area.y * aspect, area.y);
-            const ImVec2 cur = ImGui::GetCursorPos();
-            ImGui::SetCursorPos(ImVec2(cur.x + (area.x - size.x) / 2,
-                                       cur.y + (area.y - size.y) / 2));
+            const ImVec2 size = prog_size;
+            ImGui::SetCursorPos(
+                ImVec2(area_pos.x + (half.x - size.x) / 2,
+                       area_pos.y + (half.y - size.y) / 2));
             const ImVec2 origin = ImGui::GetCursorScreenPos();
-            // The whole grid is rendered so that one tile fills the
-            // view, but no larger than the preview copies are.
-            const float fb = window.framebuffer_scale();
-            const int tw = std::min(static_cast<int>(size.x * fb), grid.tile_w);
-            const int th = std::min(static_cast<int>(size.y * fb), grid.tile_h);
-            ImTextureID tex = view.texture(std::max(1, tw) * grid.cols,
-                                           std::max(1, th) * grid.rows);
             if (loaded && at < grid.devices.size()) {
                 const float u = 1.0f / grid.cols, v = 1.0f / grid.rows;
                 const float u0 = u * (at % grid.cols), v0 = v * (at / grid.cols);
@@ -856,7 +861,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             } else {
                 ImGui::Dummy(size);
             }
-            std::string label = "Programme:  ";
+            std::string label = "Output:  ";
             label += at < grid.devices.size()
                          ? std::to_string(at + 1) + "  " + device
                          : device;
@@ -872,25 +877,16 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             draw->AddRectFilled(la, ImVec2(la.x + 3, lb.y), angle_colour(at));
             draw->AddText(ImVec2(la.x + pad.x + 3, la.y + pad.y),
                           IM_COL32(235, 235, 235, 255), label.c_str());
-            ImGui::SetCursorPos(ImVec2(cur.x, cur.y + area.y));
         }
 
         // --- the grid ---------------------------------------------------
-        if (!programme_view && area.x > 16 && area.y > 16) {
-            const float aspect =
-                static_cast<float>(grid.cols * grid.tile_w) /
-                static_cast<float>(grid.rows * grid.tile_h);
-            ImVec2 size(area.x, area.x / aspect);
-            if (size.y > area.y)
-                size = ImVec2(area.y * aspect, area.y);
-            const ImVec2 cur = ImGui::GetCursorPos();
-            ImGui::SetCursorPos(ImVec2(cur.x + (area.x - size.x) / 2,
-                                       cur.y + (area.y - size.y) / 2));
+        if (half.x > 16 && half.y > 16) {
+            const ImVec2 size = grid_size;
+            const ImVec2 cur = area_pos;
+            ImGui::SetCursorPos(
+                ImVec2(cur.x + half.x + gap + (half.x - size.x) / 2,
+                       cur.y + (half.y - size.y) / 2));
             const ImVec2 origin = ImGui::GetCursorScreenPos();
-            const float fb = window.framebuffer_scale();
-            ImTextureID tex =
-                view.texture(static_cast<int>(size.x * fb),
-                             static_cast<int>(size.y * fb));
             if (loaded)
                 ImGui::Image(tex, size);
             else
