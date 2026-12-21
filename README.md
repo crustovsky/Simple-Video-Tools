@@ -132,6 +132,7 @@ by frames against the others.
 | , / . | move the cut one frame earlier / later (Shift: ten), then replay |
 | Enter | replay the cut |
 | Delete | remove the cut |
+| Right click on the track | use another camera for that segment, or remove its cut |
 | Left / Right, Home / End | one frame (Shift: one second), start / end |
 | Scroll, + / -, `\` | zoom the track, fit |
 | Ctrl+Z / Ctrl+Shift+Z | undo / redo |

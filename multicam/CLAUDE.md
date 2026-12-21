@@ -96,6 +96,9 @@ Modules:
    - Move the cut: drag it on the track, or `,` / `.` for one frame
      (Shift: ten)
    - Remove the cut: Delete; the segment joins the previous one
+   - Right click a segment on the track: a menu to use another camera
+     for it (cameras with no picture at its start are greyed out) or
+     to remove its cut. Left click only moves the playhead.
    - Review: Up/Down jump between cuts, Enter replays the cut from 2 s
      before to 1 s after and comes back
    - Auto-replay: every `,` / `.` replays the cut the same way. Edits

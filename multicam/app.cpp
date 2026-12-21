@@ -75,6 +75,7 @@ const char *HELP =
     "Enter            replay the cut\n"
     "Delete           remove the cut; the segment joins the previous one\n"
     "drag a cut       move it on the track\n"
+    "right click      on a segment: use another camera there, or remove its cut\n"
     "\n"
     "Scroll, + / -    zoom the track    \\  fit\n"
     "Ctrl+Z           undo      Ctrl+Shift+Z / Ctrl+Y  redo\n"
@@ -190,7 +191,8 @@ namespace {
 
 // Smoke runs can drive the UI: a script of key names and waits, e.g.
 // "500 2 800 1 space up comma 3000 ctrl+s". A number waits that many
-// milliseconds; "click@X,Y" clicks there (window coordinates); anything
+// milliseconds; "click@X,Y" clicks there and "rclick@X,Y" right-clicks
+// (window coordinates); anything
 // else is a key press, with optional ctrl+ and shift+ in front.
 class Script {
 public:
@@ -210,7 +212,7 @@ public:
         ImGuiIO &io = ImGui::GetIO();
         if (held_) {  // release what the last frame pressed
             if (key_ == ImGuiKey_None)
-                io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+                io.AddMouseButtonEvent(button_, false);
             else
                 io.AddKeyEvent(key_, false);
             io.AddKeyEvent(ImGuiMod_Ctrl, false);
@@ -238,11 +240,14 @@ public:
                 break;
             }
         }
-        if (step.starts_with("click@")) {
+        if (step.starts_with("click@") || step.starts_with("rclick@")) {
+            button_ = step[0] == 'r' ? ImGuiMouseButton_Right
+                                     : ImGuiMouseButton_Left;
+            const size_t at = step.find('@') + 1;
             const size_t comma = step.find(',');
-            io.AddMousePosEvent(std::stof(step.substr(6, comma - 6)),
+            io.AddMousePosEvent(std::stof(step.substr(at, comma - at)),
                                 std::stof(step.substr(comma + 1)));
-            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            io.AddMouseButtonEvent(button_, true);
             key_ = ImGuiKey_None;
         } else {
             key_ = key_named(step);
@@ -277,6 +282,7 @@ private:
     size_t next_ = 0;
     bool held_ = false;
     ImGuiKey key_ = ImGuiKey_None;
+    int button_ = ImGuiMouseButton_Left;
     std::chrono::steady_clock::time_point wake_{};
 };
 
@@ -368,6 +374,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
 
     double view0 = 0.0, view1 = total_frames;  // frames the track shows
     int drag_cut = -1;
+    int menu_cut = -1;  // the segment the right-click menu is for
     bool drag_recorded = false;
 
     bool show_help = false, show_sync = false, ask_close = false;
@@ -1022,6 +1029,51 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             }
             if (!held)
                 drag_cut = -1;
+
+            // Right click on a segment: swap its camera, or drop its cut.
+            if (loaded && hovered && io.MousePos.y >= bar_top &&
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                pause();
+                menu_cut = cut_at(project, std::clamp(frame_at(io.MousePos.x),
+                                                      0, total_frames - 1));
+                ImGui::OpenPopup("segment");
+            }
+            if (ImGui::BeginPopup("segment")) {
+                if (menu_cut < 0 ||
+                    menu_cut >= static_cast<int>(project.cuts.size())) {
+                    ImGui::CloseCurrentPopup();
+                } else {
+                    const int start = project.cuts[menu_cut].frame;
+                    const std::string on_air = project.cuts[menu_cut].angle;
+                    ImGui::TextDisabled("Use here:");
+                    for (size_t i = 0; i < grid.devices.size(); i++) {
+                        const std::string device = grid.devices[i];
+                        const bool has = coverage(project, device, start);
+                        const std::string item =
+                            std::to_string(i + 1) + "  " + device +
+                            (has ? "" : "  (no picture)");
+                        if (ImGui::MenuItem(item.c_str(), nullptr,
+                                            device == on_air,
+                                            has && device != on_air)) {
+                            const int index = menu_cut;
+                            if (edit([&](Project &p) {
+                                    return set_angle(p, index, device);
+                                }))
+                                say("Segment changed to " + device + ".");
+                        }
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Remove this cut", "Delete", false,
+                                        menu_cut > 0)) {
+                        const int index = menu_cut;
+                        if (edit([&](Project &p) {
+                                return remove_cut(p, index);
+                            }))
+                            say("Cut removed.");
+                    }
+                }
+                ImGui::EndPopup();
+            }
 
             ImDrawList *draw = ImGui::GetWindowDrawList();
             const int active = cut_at(*shown, frame);
