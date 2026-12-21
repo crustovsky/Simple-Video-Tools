@@ -162,8 +162,8 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
 
     // Edge hit test: edges within 6px, preferring the edge whose own side
     // the cursor is on (right of an in edge, left of an out edge), then
-    // the nearest. Matches the Python _edge_hit; at a shared razor
-    // boundary the cursor's side therefore picks which segment trims.
+    // the nearest. At a shared razor boundary the cursor's side
+    // therefore picks which segment trims.
     int hit_seg = -1;
     bool hit_in = false;
     if (bar_hovered && edge_seg_ < 0) {

@@ -143,8 +143,8 @@ std::string Model::sidecar_path(const std::string &source) {
 }
 
 std::string Model::to_json() const {
-    // ordered_json keeps the Python app's key order, so the two
-    // implementations serialize identically, not just compatibly.
+    // ordered_json keeps a stable key order, so saved sidecars stay
+    // byte-identical across versions.
     nlohmann::ordered_json segs = nlohmann::ordered_json::array();
     for (const Segment &s : segments)
         segs.push_back({{"in", s.in_frame}, {"out", s.out_frame}});

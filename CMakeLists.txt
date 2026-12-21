@@ -82,21 +82,28 @@ endif()
 
 target_link_libraries(imgui PUBLIC ${GLFW_DEP} OpenGL::GL)
 
-# UI-free logic; shared by the app and tests.
-add_library(trimmer_core STATIC
-  src/cutter.cpp
-  src/model.cpp
-  src/paths.cpp
-  src/subprocess.cpp
-  src/waveform.cpp
+# Shared by every tool: binary lookup, subprocesses, probe, smart render.
+add_library(svt_core STATIC
+  core/cutter.cpp
+  core/paths.cpp
+  core/subprocess.cpp
 )
-target_include_directories(trimmer_core PUBLIC src)
-target_link_libraries(trimmer_core PUBLIC nlohmann_json::nlohmann_json)
+target_include_directories(svt_core PUBLIC core)
+target_link_libraries(svt_core PUBLIC nlohmann_json::nlohmann_json)
+target_compile_options(svt_core PRIVATE -Wall -Wextra)
+
+# The trimmer's UI-free logic; shared by the app and tests.
+add_library(trimmer_core STATIC
+  trimmer/model.cpp
+  trimmer/waveform.cpp
+)
+target_include_directories(trimmer_core PUBLIC trimmer)
+target_link_libraries(trimmer_core PUBLIC svt_core)
 target_compile_options(trimmer_core PRIVATE -Wall -Wextra)
 
 add_executable(trimmer
-  src/main.cpp
-  src/timeline.cpp
+  trimmer/main.cpp
+  trimmer/timeline.cpp
 )
 target_link_libraries(trimmer PRIVATE trimmer_core imgui nfd ${MPV_DEP}
                       ${EPOXY_DEP})

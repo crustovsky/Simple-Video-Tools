@@ -1,5 +1,4 @@
 // Smart-render planning: parts must cover exactly the kept frame range.
-// Mirrors tests/test_cutter.py in the Python reference implementation.
 
 #include <cmath>
 #include <initializer_list>

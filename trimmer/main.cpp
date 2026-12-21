@@ -464,7 +464,7 @@ int main(int argc, char **argv) {
                 nfdchar_t *out = nullptr;
                 switch (kind) {
                 case Dialog::Open: {
-                    // The Python app's list plus m4v; the portal adds an
+                    // Common video extensions; the portal adds an
                     // all-files option by itself. Keeps project
                     // .json sidecars out of sight: they are restored by
                     // opening the video, never opened directly.
@@ -670,7 +670,7 @@ int main(int argc, char **argv) {
     bool mpv_quit = false;  // mpv shut down by itself: no prompts
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
-        // Closing with unsaved edits asks first (as the Python app does).
+        // Closing with unsaved edits asks first.
         // Work in flight is cancelled so the prompt isn't stuck behind
         // its modal.
         if (glfwWindowShouldClose(win) && !mpv_quit && !smoke && model &&
