@@ -66,8 +66,10 @@ ignore Alt/Super chords and are inert during a live timeline gesture.
 - Export refuses a target equivalent to the source (the render uses `-y`).
 - VFR sources load with a warning and a persistent [VFR] indicator.
   Unsupported codecs load and preview, and fail loudly on export.
-- `trimmer --smoke [VIDEO]` runs about 180 frames unpaused and prints what
-  mpv reported.
+- `trimmer VIDEO --smoke [OUT.ppm]` runs about 180 frames unpaused and
+  prints what mpv reported; with OUT.ppm it also writes the last frame
+  drawn, which is how to see that the picture and layout survived a
+  change to `ui/`.
 
 ## Tests
 

@@ -13,8 +13,8 @@ does one job well and they chain through plain files.
 - `core/`: what the tools share without a UI. Binary lookup,
   subprocesses, probe, the smart-render export.
 - `ui/`: the window (GLFW + ImGui, fractional scaling) and the mpv video
-  view. multicam uses it; the trimmer still has its own copy of the same
-  code in `trimmer/main.cpp` and should move over in a hand-tested change.
+  view, which both tools use. A fix to scaling, the video texture or
+  window setup goes there once.
 
 Pipeline: `multicam -> full-length edit -> trimmer (optional) -> final`.
 
