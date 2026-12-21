@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(trimmer VERSION 0.2.1 LANGUAGES CXX)
+project(trimmer VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -143,20 +143,25 @@ target_compile_options(multicam_core PRIVATE -Wall -Wextra)
 
 add_executable(multicam
   multicam/app.cpp
+  multicam/launcher.cpp
   multicam/main.cpp
 )
 target_link_libraries(multicam PRIVATE multicam_core svt_ui nfd)
 target_compile_options(multicam PRIVATE -Wall -Wextra)
 
 include(GNUInstallDirs)
-install(TARGETS trimmer RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES packaging/trimmer.desktop
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-foreach(size 16 32 48 64 128 256)
-  install(FILES packaging/icons/trimmer-${size}.png
-          DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps
-          RENAME trimmer.png)
+install(TARGETS trimmer multicam RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+foreach(app trimmer multicam)
+  install(FILES packaging/${app}.desktop
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  foreach(size 16 32 48 64 128 256)
+    install(FILES packaging/icons/${app}-${size}.png
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps
+            RENAME ${app}.png)
+  endforeach()
 endforeach()
+install(FILES packaging/icons/multicam.svg
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 
 enable_testing()
 add_executable(trimmer_tests

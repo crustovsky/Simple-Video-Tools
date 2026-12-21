@@ -19,6 +19,8 @@ namespace {
 
 const char *USAGE =
     "usage:\n"
+    "  multicam\n"
+    "      Start window: make a project from recordings, or open one.\n"
     "  multicam PROJECT.multicam.json\n"
     "      Open the editor.\n"
     "  multicam PROJECT.multicam.json --smoke OUT.ppm [\"KEYS\"]\n"
@@ -54,6 +56,14 @@ void print(const multicam::Project &p) {
 }
 
 int run(const std::vector<std::string> &args) {
+    if (args.empty()) {
+        const std::string project = multicam::run_launcher("");
+        return project.empty() ? 0 : multicam::run_app(project, "", "");
+    }
+    if (args.size() == 2 && args[0] == "--smoke") {
+        multicam::run_launcher(args[1]);
+        return 0;
+    }
     if (args.size() == 1 && args[0].ends_with(".json"))
         return multicam::run_app(args[0], "", "");
     if ((args.size() == 3 || args.size() == 4) && args[1] == "--smoke")
@@ -93,10 +103,6 @@ int run(const std::vector<std::string> &args) {
         return 0;
     }
     if (args.size() >= 3 && args[0] == "import") {
-        if (std::filesystem::exists(args[1])) {
-            std::fprintf(stderr, "%s already exists\n", args[1].c_str());
-            return 1;
-        }
         std::vector<std::pair<std::string, std::string>> inputs;
         for (size_t i = 2; i < args.size(); i++) {
             const std::string &arg = args[i];
@@ -107,13 +113,12 @@ int run(const std::vector<std::string> &args) {
             else
                 inputs.emplace_back(arg.substr(0, eq), arg.substr(eq + 1));
         }
-        multicam::Project p = multicam::import_sources(inputs);
-        multicam::sync_sources(
-            p, [](int done, int total, const std::string &label) {
+        const multicam::Project p = multicam::create_project(
+            inputs, args[1],
+            [](int done, int total, const std::string &label) {
                 std::fprintf(stderr, "sync %d/%d  %s\n", done + 1, total,
                              label.c_str());
             });
-        multicam::save(p, args[1]);
         print(p);
         return 0;
     }
