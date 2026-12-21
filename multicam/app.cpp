@@ -740,7 +740,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 bool warn = false;
                 if (const Source *s = coverage(project, device, frame)) {
                     if (s->id != project.sync_reference &&
-                        s->confidence < sync::MIN_CONFIDENCE) {
+                        s->confidence < audiosync::MIN_CONFIDENCE) {
                         label += "  check sync";
                         warn = true;
                     }

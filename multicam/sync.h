@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace sync {
+namespace audiosync {
 
 inline constexpr int SAMPLE_RATE = 8000;
 
@@ -47,4 +47,4 @@ Alignment align(const std::vector<float> &ref,
                 const std::vector<float> &other,
                 const std::atomic<bool> *cancel = nullptr);
 
-}  // namespace sync
+}  // namespace audiosync
