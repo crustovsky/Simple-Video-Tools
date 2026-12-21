@@ -65,6 +65,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(glfw3 REQUIRED IMPORTED_TARGET glfw3)
 pkg_check_modules(mpv REQUIRED IMPORTED_TARGET mpv)
 pkg_check_modules(epoxy REQUIRED IMPORTED_TARGET epoxy)
+pkg_check_modules(fontconfig REQUIRED IMPORTED_TARGET fontconfig)
 find_package(OpenGL REQUIRED)
 
 if(TRIMMER_STATIC_DEPS)
@@ -92,14 +93,17 @@ target_include_directories(svt_core PUBLIC core)
 target_link_libraries(svt_core PUBLIC nlohmann_json::nlohmann_json)
 target_compile_options(svt_core PRIVATE -Wall -Wextra)
 
-# The window and the mpv video view. multicam uses them; the trimmer
-# still carries its own copy in trimmer/main.cpp.
+# The fonts, the window and the mpv video view. multicam uses all of
+# it; the trimmer takes the fonts and still carries its own copy of the
+# rest in trimmer/main.cpp.
 add_library(svt_ui STATIC
+  ui/fonts.cpp
   ui/mpv_view.cpp
   ui/window.cpp
 )
 target_include_directories(svt_ui PUBLIC ui)
-target_link_libraries(svt_ui PUBLIC imgui ${MPV_DEP} ${EPOXY_DEP})
+target_link_libraries(svt_ui PUBLIC imgui ${MPV_DEP} ${EPOXY_DEP}
+                      PkgConfig::fontconfig)
 if(TRIMMER_STATIC_DEPS)
   target_include_directories(svt_ui PUBLIC ${mpv_STATIC_INCLUDE_DIRS}
                              ${epoxy_STATIC_INCLUDE_DIRS})
@@ -120,7 +124,7 @@ add_executable(trimmer
   trimmer/main.cpp
   trimmer/timeline.cpp
 )
-target_link_libraries(trimmer PRIVATE trimmer_core imgui nfd ${MPV_DEP}
+target_link_libraries(trimmer PRIVATE trimmer_core svt_ui imgui nfd ${MPV_DEP}
                       ${EPOXY_DEP})
 if(TRIMMER_STATIC_DEPS)
   target_include_directories(trimmer PRIVATE ${mpv_STATIC_INCLUDE_DIRS}

@@ -130,6 +130,11 @@ Never tag by hand and never move a tag.
 
 ## Gotchas
 
+- Fonts come from the desktop through fontconfig (`ui/fonts.cpp`: sans
+  for the UI, `ui::mono_font()` for column-aligned text). ImGui's built-in
+  font is a 13 px pixel font and turns fuzzy at fractional monitor scales
+  (1.25, 1.5); don't go back to it. It remains only as the fallback when
+  fontconfig finds nothing.
 - `vo=libmpv` must be set explicitly, or mpv opens its own window.
 - Free the mpv render context before destroying the mpv handle.
 - Scrubbing uses keyframe seeks while dragging and one exact seek on

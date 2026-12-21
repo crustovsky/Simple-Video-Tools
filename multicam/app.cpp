@@ -22,6 +22,7 @@
 #include <nfd.h>
 
 #include "cutter.h"
+#include "fonts.h"
 #include "edit.h"
 #include "export.h"
 #include "mpv_view.h"
@@ -1136,7 +1137,11 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                              ImGuiWindowFlags_NoSavedSettings |
                                  ImGuiWindowFlags_AlwaysAutoResize |
                                  ImGuiWindowFlags_NoCollapse))
+            {
+                ImGui::PushFont(ui::mono_font(), 0.0f);
                 ImGui::TextUnformatted(HELP);
+                ImGui::PopFont();
+            }
             ImGui::End();
         }
 

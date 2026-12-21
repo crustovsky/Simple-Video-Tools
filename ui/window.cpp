@@ -1,5 +1,7 @@
 #include "window.h"
 
+#include "fonts.h"
+
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -55,6 +57,7 @@ Window::Window(const char *app_id, const char *title, int width, int height,
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::StyleColorsDark();
+    load_fonts();
     float sx = 1.0f, sy = 1.0f;
     glfwGetWindowContentScale(win_, &sx, &sy);
     g_content_scale = sx;

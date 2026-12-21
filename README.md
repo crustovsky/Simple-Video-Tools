@@ -161,7 +161,8 @@ cmake --install build          # both tools, desktop entries, icons
 ```
 
 Needs cmake, ninja, git, a C++20 compiler, pkg-config, glfw, libmpv,
-libepoxy and dbus (on Arch: `glfw mpv libepoxy dbus`). Dear ImGui,
+libepoxy, fontconfig and dbus (on Arch: `glfw mpv libepoxy fontconfig
+dbus`). Dear ImGui,
 nlohmann-json, Catch2 and nativefiledialog-extended are fetched at
 configure time. At run time: ffmpeg, and xdg-desktop-portal for the file
 dialogs.

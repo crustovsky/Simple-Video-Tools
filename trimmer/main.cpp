@@ -33,6 +33,7 @@
 #include <nfd.h>
 
 #include "cutter.h"
+#include "fonts.h"
 #include "model.h"
 #include "timeline.h"
 #include "waveform.h"
@@ -202,6 +203,7 @@ int main(int argc, char **argv) {
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
     ImGui::StyleColorsDark();
+    ui::load_fonts();
     float sx = 1.0f, sy = 1.0f;
     glfwGetWindowContentScale(win, &sx, &sy);
     g_scale = sx;
