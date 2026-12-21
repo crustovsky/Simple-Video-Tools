@@ -1,16 +1,44 @@
-name: release
+name: Release
 
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:  # build artifacts without tagging (test builds)
+  # Without a tag: build everything as artifacts, publish nothing (test
+  # builds). With one: only rebuild its pacman package and attach it.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag: only build its pacman package and attach it to that release"
+        required: false
 
 permissions:
   contents: write
 
 jobs:
+  # The rules forbid moving and deleting tags, not making them: a tag on a
+  # branch nobody reviewed must not become a release. And a tag must say
+  # what CMakeLists.txt says.
+  on-main:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0  # main too, to see that the tag is on it
+      - name: Check that the tag is on main and matches the version
+        if: ${{ inputs.tag || startsWith(github.ref, 'refs/tags/') }}
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main \
+            || { echo "$TAG is not on main: a release is tagged by tools/release.sh --tag" >&2; exit 1; }
+          ver=$(sed -n 's/^project(trimmer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          [ "v$ver" = "$TAG" ] || { echo "CMakeLists.txt says $ver, tag is $TAG: run tools/release.sh" >&2; exit 1; }
+
   linux-static:
-    # A plain self-contained tarball: trimmer with glfw/epoxy/libmpv (and
+    needs: on-main
+    if: ${{ !inputs.tag }}
+    # A plain self-contained tarball: both tools with glfw/epoxy/libmpv (and
     # its ffmpeg/libass/libplacebo closure) linked statically, plus BtbN
     # static ffmpeg/ffprobe executables next to it. Remaining runtime deps
     # are desktop-base shared libs (glibc 2.39 floor from ubuntu-24.04,
@@ -55,19 +83,91 @@ jobs:
           ./tests/e2e.sh build/trimmer_e2e "$PWD/build/e2e-bundled"
       - name: Package tarball
         run: |
-          NAME="trimmer-${GITHUB_REF_NAME#v}-linux-x86_64"
-          [ "$GITHUB_REF_TYPE" = tag ] || NAME="trimmer-$(git rev-parse --short HEAD)-linux-x86_64"
+          NAME="simple-video-tools-${GITHUB_REF_NAME#v}-linux-x86_64"
+          [ "$GITHUB_REF_TYPE" = tag ] || NAME="simple-video-tools-$(git rev-parse --short HEAD)-linux-x86_64"
           mkdir -p "stage/$NAME"
-          install -m755 build/trimmer ffmpeg ffprobe "stage/$NAME/"
-          install -m644 README.md LICENSE "stage/$NAME/"
+          install -m755 build/trimmer build/multicam ffmpeg ffprobe "stage/$NAME/"
+          install -m644 README.md LICENSE packaging/GPL-3.0.txt "stage/$NAME/"
+          install -m644 packaging/TARBALL-NOTICE.txt "stage/$NAME/NOTICE.txt"
           tar -C stage -czf "$NAME.tar.gz" "$NAME"
           echo "TARBALL=$NAME.tar.gz" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
+      - name: Upload to release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" "$TARBALL" --clobber
+      - name: Upload artifact (non-tag runs)
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@v4
         with:
           name: linux-tarball
           path: ${{ env.TARBALL }}
-      - if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+
+  arch-package:
+    needs: on-main
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    env:
+      TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed base-devel cmake ninja git
+          github-cli glfw mpv libepoxy libglvnd dbus ffmpeg
+          xdg-desktop-portal hicolor-icon-theme
+      - uses: actions/checkout@v4
         with:
-          files: ${{ env.TARBALL }}
-          generate_release_notes: true
+          ref: ${{ env.TAG || github.ref }}
+      # Built from the checkout, not from the tag tarball: the in-tree
+      # PKGBUILD gets that tarball's checksum only afterwards
+      # (tools/release.sh --checksum).
+      - name: Build package
+        run: |
+          useradd -m builder
+          chown -R builder .
+          su builder -c "git config --global safe.directory '*' && tools/mkpkg.sh"
+      - name: Upload to release
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" --generate-notes || true
+          gh release upload "$TAG" packaging/aur/*.pkg.tar.zst --clobber
+      - name: Upload artifact (non-tag runs)
+        if: env.TAG == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: packaging/aur/*.pkg.tar.zst
+
+  # Last, over what the release really holds: the files are downloaded
+  # again, compared with the digests GitHub took when they were uploaded,
+  # and listed in SHA256SUMS by tools/checksums.sh. A manual run for an
+  # existing tag ends here too, since it replaces the pacman package.
+  checksums:
+    needs: [linux-static, arch-package]
+    # The static build is skipped in a manual run for a tag; none may fail.
+    if: ${{ !cancelled() && needs.arch-package.result == 'success' && !contains(needs.*.result, 'failure') && (inputs.tag || startsWith(github.ref, 'refs/tags/')) }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the release files
+        run: |
+          mkdir dist
+          gh release download "$TAG" --dir dist --pattern 'simple-*'
+          gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[]
+            | select(.name | startswith("simple-")) | select(.digest != null)
+            | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > uploaded.sums
+          cat uploaded.sums
+          (cd dist && sha256sum -c --quiet ../uploaded.sums)
+      - name: Write SHA256SUMS and attach it
+        run: |
+          tools/checksums.sh dist "${TAG#v}"
+          cat dist/SHA256SUMS
+          gh release upload "$TAG" dist/SHA256SUMS --clobber

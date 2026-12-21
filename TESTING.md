@@ -95,12 +95,12 @@ list is only what needs human eyes and hands.
 
 ## Release steps (after the list above is green)
 
-1. CI green on the tagged commit.
-2. `git tag vX.Y.Z && git push origin vX.Y.Z`; release.yml publishes the
-   static tarball on the GitHub Release.
+1. `tools/release.sh X.Y.Z`: the pull request with the version bump.
+   Merge it once CI is green.
+2. `tools/release.sh --tag X.Y.Z`: tags main; release.yml publishes the
+   static tarball, the pacman package and SHA256SUMS on the GitHub
+   release.
 3. Download the release tarball, test on a machine without dev packages.
-4. Flip the repo public (the source-tarball URL the PKGBUILD pins does
-   not exist while the repo is private).
-5. Pin `sha256sums` in packaging/PKGBUILD from the public source
-   tarball, `makepkg` (clean chroot if devtools available), commit;
-   submit the PKGBUILD to the AUR.
+4. `tools/release.sh --checksum X.Y.Z`: the pull request that pins the
+   tag tarball's checksum in packaging/aur/PKGBUILD. Merge it, then copy
+   the PKGBUILD to the AUR (packaging/aur/README.md).

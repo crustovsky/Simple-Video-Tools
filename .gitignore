@@ -2,3 +2,9 @@ build/
 .cache/
 compile_commands.json
 build-static/
+dist/
+packaging/aur/*.tar.gz
+packaging/aur/*.tar.xz
+packaging/aur/*.pkg.tar.*
+packaging/aur/src/
+packaging/aur/pkg/

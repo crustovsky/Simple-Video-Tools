@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Simple Video Tools: a lossless video trimmer and a multicam editor that syncs recordings by sound"
 arch=('x86_64')
 url="https://github.com/crustovsky/Simple-Video-Tools"
-license=('GPL-3.0-or-later')
+license=('MIT')
 # Installs both tools: trimmer and multicam.
 # ffmpeg: ffmpeg/ffprobe run as subprocesses (probe, scans, sync, proxies,
 # export). mpv: libmpv for the previews, and the mpv binary in check().
@@ -52,4 +52,5 @@ check() {
 
 package() {
   DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 "Simple-Video-Tools-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
