@@ -4,7 +4,8 @@
 # phone) plus a separate audio recording, switched live by a key script
 # through the hidden self-test. Needs ffmpeg, ImageMagick and a built
 # build/multicam. The trimmer's screenshot is of a real recording and is
-# not made here.
+# not made here. These two are placeholders: once shots of real footage
+# replace them (docs/screenshots/README.md), don't run this again.
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 bin="$root/build/multicam"
