@@ -105,9 +105,12 @@ takes seconds: `ffmpeg -i in.ts -c copy out.mkv`.
 3. Play. Every camera runs in a grid, in sync. Press `1` to `9` (or
    click a picture) to switch, like a vision mixer. The switches are
    written to the cut track when you stop.
-4. Tidy up: move a cut by a frame with `,` and `.`, and it replays so
+4. Press `Tab` to watch the edit itself: only the chosen camera, full
+   size, cutting where your cuts are. `Tab` again for all cameras.
+   Switching and every other key work in both views.
+5. Tidy up: move a cut by a frame with `,` and `.`, and it replays so
    you can judge it. Change an angle, delete a cut, undo.
-5. **Export** (`Ctrl+E`). The main camera's footage is copied where it
+6. **Export** (`Ctrl+E`). The main camera's footage is copied where it
    can be, the other cameras are re-encoded to match it, and the result
    is one file the length of the event.
 
@@ -133,6 +136,7 @@ by frames against the others.
 | Scroll, + / -, `\` | zoom the track, fit |
 | Ctrl+Z / Ctrl+Shift+Z | undo / redo |
 | Ctrl+S / Ctrl+E | save / export |
+| Tab | the programme alone (the edit as it will export) / all cameras |
 | F1 / F2 | keys / sync and settings |
 
 The project is one `.multicam.json` file next to the recordings; preview
