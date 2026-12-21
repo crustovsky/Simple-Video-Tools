@@ -52,7 +52,7 @@ Project sample() {
     return p;
 }
 
-sync::Alignment found(double offset, double rate = 1.0) {
+audiosync::Alignment found(double offset, double rate = 1.0) {
     return {offset, rate, 10.0, 5};
 }
 

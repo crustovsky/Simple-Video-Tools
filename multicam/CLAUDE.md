@@ -143,7 +143,7 @@ audio stream would otherwise read as early).
 - **Rate** is fitted only when the good windows span a minute or more.
   Shorter clips get rate 1.
 - **Confidence** is the median over the fine windows of peak / next-best
-  peak. Below `sync::MIN_CONFIDENCE` (3.0) the source is flagged. The
+  peak. Below `audiosync::MIN_CONFIDENCE` (3.0) the source is flagged. The
   coarse peak is not a confidence: two unrelated recordings that both
   start with a click line up on it. The threshold was set on synthetic
   audio (unrelated about 1, matched 15+); a reverberant hall will sit

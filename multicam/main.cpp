@@ -42,7 +42,7 @@ void print(const multicam::Project &p) {
                     s.device.c_str(), s.offset, (s.rate - 1.0) * 1e6,
                     s.confidence,
                     ref ? "  reference"
-                        : s.confidence < sync::MIN_CONFIDENCE
+                        : s.confidence < audiosync::MIN_CONFIDENCE
                               ? "  CHECK: low confidence"
                               : "");
     }
