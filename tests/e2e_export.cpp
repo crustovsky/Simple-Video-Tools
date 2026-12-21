@@ -8,6 +8,8 @@
 // Usage: trimmer_e2e SOURCE OUT_DIR IN:OUT [IN:OUT ...]
 // Exit: 0 ok, 1 wrong frames, 3 export refused or failed.
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -88,6 +90,37 @@ int misplaced(const std::string &src, const std::string &out_path,
 
 }  // namespace
 
+// How many video frames of `path` are not exactly one frame after the
+// one before, by presentation time. Placement alone can't see this: a
+// file can hold every frame in the right order and still stamp two of
+// them with the same time, or leave a hole, where its parts were joined.
+int unevenly_timed(const std::string &path, double fps) {
+    subprocess::RunResult r = subprocess::run(
+        {paths::binary_path("ffprobe"), "-v", "error", "-select_streams",
+         "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path});
+    if (r.status != 0)
+        throw std::runtime_error("ffprobe of " + path + " failed: " + r.err);
+    std::vector<double> pts;
+    size_t at = 0;
+    while (at < r.out.size()) {
+        size_t end = r.out.find('\n', at);
+        if (end == std::string::npos)
+            end = r.out.size();
+        if (end > at)
+            pts.push_back(std::atof(r.out.substr(at, end - at).c_str()));
+        at = end + 1;
+    }
+    std::sort(pts.begin(), pts.end());
+    int bad = 0;
+    for (size_t i = 1; i < pts.size(); i++)
+        // Matroska rounds to the millisecond.
+        if (std::abs(pts[i] - pts[i - 1] - 1.0 / fps) > 0.0016)
+            bad++;
+    std::printf("timing %s: %zu frames, %d not one frame after the last\n",
+                path.c_str(), pts.size(), bad);
+    return bad;
+}
+
 int main(int argc, char **argv) {
     if (argc < 4) {
         std::fprintf(stderr, "usage: %s SOURCE OUT_DIR IN:OUT...\n", argv[0]);
@@ -103,10 +136,12 @@ int main(int argc, char **argv) {
     }
     std::string merged;
     std::vector<std::string> separate;
+    double fps = 0.0;
     try {
         cutter::VideoInfo info = cutter::probe(source);
         std::vector<double> kfs = cutter::keyframes(source);
         info.open_gop = cutter::is_open_gop(source, info.vcodec);
+        fps = info.fps;
         std::printf("frames=%d keyframes=%zu open_gop=%d dropped=[%s]\n",
                     info.total_frames, kfs.size(), info.open_gop,
                     info.dropped_streams.c_str());
@@ -125,6 +160,9 @@ int main(int argc, char **argv) {
         int bad = misplaced(src, merged, segments);
         for (size_t i = 0; i < separate.size(); i++)
             bad += misplaced(src, separate[i], {segments[i]});
+        bad += unevenly_timed(merged, fps);
+        for (const std::string &path : separate)
+            bad += unevenly_timed(path, fps);
         return bad ? 1 : 0;
     } catch (const std::exception &e) {
         std::printf("check failed: %s\n", e.what());
