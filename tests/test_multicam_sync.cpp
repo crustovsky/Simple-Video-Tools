@@ -22,7 +22,7 @@ using Catch::Approx;
 
 namespace {
 
-constexpr int RATE = sync::SAMPLE_RATE;
+constexpr int RATE = audiosync::SAMPLE_RATE;
 
 // Something like a stage: bursts of band-limited noise of random length
 // and level with random pauses, never repeating.
@@ -69,8 +69,8 @@ std::vector<float> record(const std::vector<float> &ref, double offset,
 
 TEST_CASE("a clip is found on the reference to well under a millisecond") {
     const std::vector<float> ref = programme(300, 1);
-    const sync::Alignment a =
-        sync::align(ref, record(ref, 47.3217, 120, 1.0, 2));
+    const audiosync::Alignment a =
+        audiosync::align(ref, record(ref, 47.3217, 120, 1.0, 2));
     CHECK(a.offset == Approx(47.3217).margin(0.0005));
     CHECK(a.rate == Approx(1.0).margin(5e-6));
     CHECK(a.confidence > 3.0);
@@ -79,8 +79,8 @@ TEST_CASE("a clip is found on the reference to well under a millisecond") {
 
 TEST_CASE("a clock running fast is measured to a few ppm") {
     const std::vector<float> ref = programme(600, 3);
-    const sync::Alignment a =
-        sync::align(ref, record(ref, 20.0, 500, 1.00005, 4));
+    const audiosync::Alignment a =
+        audiosync::align(ref, record(ref, 20.0, 500, 1.00005, 4));
     CHECK(a.offset == Approx(20.0).margin(0.001));
     CHECK(a.rate == Approx(1.00005).margin(3e-6));
     CHECK(a.confidence > 3.0);
@@ -88,16 +88,16 @@ TEST_CASE("a clock running fast is measured to a few ppm") {
 
 TEST_CASE("a clip that started before the reference gets a negative offset") {
     const std::vector<float> ref = programme(100, 5);
-    const sync::Alignment a =
-        sync::align(ref, record(ref, -30.0, 90, 1.0, 6));
+    const audiosync::Alignment a =
+        audiosync::align(ref, record(ref, -30.0, 90, 1.0, 6));
     CHECK(a.offset == Approx(-30.0).margin(0.0005));
     CHECK(a.confidence > 3.0);
 }
 
 TEST_CASE("a short clip is placed, with its rate left at 1") {
     const std::vector<float> ref = programme(300, 7);
-    const sync::Alignment a =
-        sync::align(ref, record(ref, 201.4, 20, 1.00005, 8));
+    const audiosync::Alignment a =
+        audiosync::align(ref, record(ref, 201.4, 20, 1.00005, 8));
     CHECK(a.offset == Approx(201.4).margin(0.001));
     CHECK(a.rate == 1.0);
     CHECK(a.confidence > 3.0);
@@ -105,11 +105,11 @@ TEST_CASE("a short clip is placed, with its rate left at 1") {
 
 TEST_CASE("unrelated or silent audio comes back as low confidence") {
     const std::vector<float> ref = programme(300, 9);
-    CHECK(sync::align(ref, programme(120, 10)).confidence <
-          sync::MIN_CONFIDENCE);
-    CHECK(sync::align(ref, std::vector<float>(60 * RATE, 0.0f)).confidence <
-          sync::MIN_CONFIDENCE);
-    CHECK(sync::align(ref, {}).confidence == 0.0);
+    CHECK(audiosync::align(ref, programme(120, 10)).confidence <
+          audiosync::MIN_CONFIDENCE);
+    CHECK(audiosync::align(ref, std::vector<float>(60 * RATE, 0.0f)).confidence <
+          audiosync::MIN_CONFIDENCE);
+    CHECK(audiosync::align(ref, {}).confidence == 0.0);
 }
 
 TEST_CASE("recordings that only share a click at the start don't match") {
@@ -118,15 +118,15 @@ TEST_CASE("recordings that only share a click at the start don't match") {
     std::vector<float> ref = programme(120, 12), other = programme(60, 13);
     for (int i = 0; i < 40; i++)
         ref[i] = other[i] = i % 2 ? 8.0f : -8.0f;
-    CHECK(sync::align(ref, other).confidence < sync::MIN_CONFIDENCE);
+    CHECK(audiosync::align(ref, other).confidence < audiosync::MIN_CONFIDENCE);
 }
 
 TEST_CASE("a clip of a few seconds still gets a fine offset") {
     const std::vector<float> ref = programme(120, 14);
-    const sync::Alignment a = sync::align(ref, record(ref, 63.21, 4, 1.0, 15));
+    const audiosync::Alignment a = audiosync::align(ref, record(ref, 63.21, 4, 1.0, 15));
     CHECK(a.offset == Approx(63.21).margin(0.001));
     CHECK(a.windows > 0);
-    CHECK(a.confidence >= sync::MIN_CONFIDENCE);
+    CHECK(a.confidence >= audiosync::MIN_CONFIDENCE);
 }
 
 TEST_CASE("files made with ffmpeg import and sync end to end") {
@@ -205,8 +205,8 @@ TEST_CASE("files made with ffmpeg import and sync end to end") {
     const multicam::Source &rec = *p.source("rec"),
                            &cam = *p.source("C0001"),
                            &phone = *p.source("clip");
-    CHECK(cam.confidence >= sync::MIN_CONFIDENCE);
-    CHECK(phone.confidence >= sync::MIN_CONFIDENCE);
+    CHECK(cam.confidence >= audiosync::MIN_CONFIDENCE);
+    CHECK(phone.confidence >= audiosync::MIN_CONFIDENCE);
     CHECK(cam.rate == 1.0);
     CHECK(cam.offset * 25 == Approx(std::round(cam.offset * 25)));
     // The same instant (50 s into the recording) in each file.

@@ -9,7 +9,7 @@
 #include "paths.h"
 #include "subprocess.h"
 
-namespace sync {
+namespace audiosync {
 
 namespace {
 
@@ -262,4 +262,4 @@ Alignment align(const std::vector<float> &ref,
     return result;
 }
 
-}  // namespace sync
+}  // namespace audiosync

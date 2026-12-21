@@ -41,7 +41,7 @@ struct Source {
     // Placement: source_time = (t - offset) * rate + nudge.
     double offset = 0.0;      // global time of the source's first frame
     double rate = 1.0;        // source seconds per global second
-    double confidence = 0.0;  // see sync::MIN_CONFIDENCE
+    double confidence = 0.0;  // see audiosync::MIN_CONFIDENCE
     double nudge = 0.0;       // manual correction, seconds
 };
 
@@ -107,7 +107,7 @@ void sync_sources(Project &p, const Progress &progress = nullptr,
 // (keyed by source id; the reference itself needs no entry) into
 // offsets and rates on the main camera's clock.
 void place_on_timeline(Project &p,
-                       const std::map<std::string, sync::Alignment> &found);
+                       const std::map<std::string, audiosync::Alignment> &found);
 
 // --- project file -------------------------------------------------------
 

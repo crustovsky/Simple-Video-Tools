@@ -56,14 +56,14 @@ double snap_to_frame(double t, double fps) {
 }
 
 bool is_main_clock_candidate(const Project &p, const Source &s,
-                             const std::map<std::string, sync::Alignment> &found) {
+                             const std::map<std::string, audiosync::Alignment> &found) {
     if (s.device != p.main_device)
         return false;
     if (s.id == p.sync_reference)
         return true;
     auto it = found.find(s.id);
     return it != found.end() &&
-           it->second.confidence >= sync::MIN_CONFIDENCE;
+           it->second.confidence >= audiosync::MIN_CONFIDENCE;
 }
 
 }  // namespace
@@ -222,7 +222,7 @@ Project import_sources(
 }
 
 void place_on_timeline(Project &p,
-                       const std::map<std::string, sync::Alignment> &found) {
+                       const std::map<std::string, audiosync::Alignment> &found) {
     // The clock: the main camera's longest clip that actually synced. If
     // none did, fall back to the reference's own clock.
     const Source *clock = nullptr;
@@ -230,7 +230,7 @@ void place_on_timeline(Project &p,
         if (is_main_clock_candidate(p, s, found) &&
             (!clock || s.duration > clock->duration))
             clock = &s;
-    sync::Alignment base;  // the clock source against the reference
+    audiosync::Alignment base;  // the clock source against the reference
     if (clock && clock->id != p.sync_reference)
         base = found.at(clock->id);
 
@@ -238,7 +238,7 @@ void place_on_timeline(Project &p,
     // at src = g (rate 1), ref_t = base.offset + g / base.rate, so
     // src = (g - (a - base.offset) * base.rate) * (r / base.rate).
     for (Source &s : p.sources) {
-        sync::Alignment a;
+        audiosync::Alignment a;
         if (auto it = found.find(s.id); it != found.end())
             a = it->second;
         s.offset = (a.offset - base.offset) * base.rate;
@@ -275,7 +275,7 @@ void place_on_timeline(Project &p,
 
 void sync_sources(Project &p, const Progress &progress,
                   const std::atomic<bool> *cancel) {
-    std::map<std::string, sync::Alignment> found;
+    std::map<std::string, audiosync::Alignment> found;
     const Source *ref = p.source(p.sync_reference);
     if (ref) {
         std::vector<const Source *> others;
@@ -289,12 +289,12 @@ void sync_sources(Project &p, const Progress &progress,
         };
         report(0, *ref);
         const std::vector<float> ref_pcm =
-            sync::decode_audio(ref->path, ref->start_time, cancel);
+            audiosync::decode_audio(ref->path, ref->start_time, cancel);
         for (size_t i = 0; i < others.size(); i++) {
             const Source &s = *others[i];
             report(static_cast<int>(i) + 1, s);
-            found[s.id] = sync::align(
-                ref_pcm, sync::decode_audio(s.path, s.start_time, cancel),
+            found[s.id] = audiosync::align(
+                ref_pcm, audiosync::decode_audio(s.path, s.start_time, cancel),
                 cancel);
         }
     }
