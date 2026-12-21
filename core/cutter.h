@@ -101,6 +101,21 @@ std::vector<double> keyframes(const std::string &source,
 std::vector<Part> plan_segment(int in_frame, int out_frame, double fps,
                                const std::vector<double> &kfs);
 
+// ffmpeg output options that re-encode to match `info`: its codec family,
+// pixel format and colour tags, CRF 18 capped near its bitrate, and an
+// audio encoder when info.acodec is set. What makes a re-encoded part
+// splice with a stream-copied one.
+std::vector<std::string> encode_args(const VideoInfo &info);
+
+// Render one planned part of `source` to an MPEG-TS file: a re-encode,
+// or a stream copy whose seek is verified first (and which falls back to
+// a re-encode when no seek provably lands on its keyframe). With
+// `audio` false the part carries video only.
+void render_part(const std::string &source, const Part &part,
+                 const VideoInfo &info, const std::string &ts_path,
+                 const std::atomic<bool> *cancel,
+                 const std::function<void(int)> &on_frame, bool audio = true);
+
 // MPEG transport and program streams (.ts/.m2ts, .mpg/.vob) have no seek
 // index: ffmpeg guesses a byte position, and both re-encoded and copied
 // parts then start on some nearby keyframe instead of the requested

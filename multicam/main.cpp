@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app.h"
+#include "export.h"
 #include "project.h"
 #include "proxy.h"
 
@@ -27,6 +28,8 @@ const char *USAGE =
     "      separate folders are grouped by folder; DEVICE= overrides.\n"
     "  multicam proxies PROJECT.multicam.json\n"
     "      Build the preview proxies that are missing.\n"
+    "  multicam export PROJECT.multicam.json OUT.mp4\n"
+    "      Render the programme from the original files.\n"
     "  multicam show PROJECT.multicam.json\n";
 
 void print(const multicam::Project &p) {
@@ -75,6 +78,18 @@ int run(const std::vector<std::string> &args) {
         std::fprintf(stderr, "\n");
         std::printf("%s\n--lavfi-complex=%s\n", set.edl.c_str(),
                     multicam::lavfi_graph(g, !set.audio.empty()).c_str());
+        return 0;
+    }
+    if (args.size() == 3 && args[0] == "export") {
+        const multicam::Project p = multicam::load(args[1]);
+        multicam::export_programme(
+            p, std::filesystem::absolute(args[1]).parent_path().string(),
+            args[2], [](int done, int total, const std::string &label) {
+                std::fprintf(stderr, "\rexport %3d%%  %-40s",
+                             total ? done * 100 / total : 100,
+                             label.c_str());
+            });
+        std::fprintf(stderr, "\n");
         return 0;
     }
     if (args.size() >= 3 && args[0] == "import") {

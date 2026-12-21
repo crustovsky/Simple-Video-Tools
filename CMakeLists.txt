@@ -132,6 +132,7 @@ target_compile_options(trimmer PRIVATE -Wall -Wextra)
 # Multicam's UI-free logic (sync, mapping, project file) and its CLI.
 add_library(multicam_core STATIC
   multicam/edit.cpp
+  multicam/export.cpp
   multicam/project.cpp
   multicam/proxy.cpp
   multicam/sync.cpp
@@ -144,7 +145,7 @@ add_executable(multicam
   multicam/app.cpp
   multicam/main.cpp
 )
-target_link_libraries(multicam PRIVATE multicam_core svt_ui)
+target_link_libraries(multicam PRIVATE multicam_core svt_ui nfd)
 target_compile_options(multicam PRIVATE -Wall -Wextra)
 
 include(GNUInstallDirs)
@@ -171,6 +172,7 @@ add_test(NAME trimmer_tests COMMAND trimmer_tests)
 # ffmpeg and mpv (those cases skip when the binaries are missing).
 add_executable(multicam_tests
   tests/test_multicam_edit.cpp
+  tests/test_multicam_export.cpp
   tests/test_multicam_project.cpp
   tests/test_multicam_proxy.cpp
   tests/test_multicam_sync.cpp

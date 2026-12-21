@@ -19,9 +19,11 @@
 #include <GLFW/glfw3.h>
 
 #include <imgui.h>
+#include <nfd.h>
 
 #include "cutter.h"
 #include "edit.h"
+#include "export.h"
 #include "mpv_view.h"
 #include "project.h"
 #include "proxy.h"
@@ -76,6 +78,7 @@ const char *HELP =
     "Scroll, + / -    zoom the track    \\  fit\n"
     "Ctrl+Z           undo      Ctrl+Shift+Z / Ctrl+Y  redo\n"
     "Ctrl+S           save\n"
+    "Ctrl+E           export the programme\n"
     "F1 / F2          this list / sync and settings\n"
     "\n"
     "\"The cut\" is the one that starts the segment under the playhead.";
@@ -89,21 +92,22 @@ std::string timecode(int frame, double fps) {
     return buf;
 }
 
-// The proxy build, on a worker thread.
-struct Build {
+// Long work on a worker thread: the proxy build, an export.
+struct Job {
+    using Work = std::function<void(const Progress &,
+                                    const std::atomic<bool> *)>;
     std::future<std::string> result;  // error text; empty on success
     std::atomic<bool> cancel{false};
     std::atomic<int> done{0}, total{0};
     std::mutex mutex;
     std::string label;
 
-    void start(const Project &p, const Grid &g, const ProxySet &set) {
+    void start(Work work, std::string cancelled) {
         cancel = false;
         done = total = 0;
-        result = std::async(std::launch::async, [this, p, g, set] {
+        result = std::async(std::launch::async, [this, work, cancelled] {
             try {
-                build_proxies(
-                    p, g, set,
+                work(
                     [this](int d, int t, const std::string &l) {
                         done = d;
                         total = t;
@@ -112,7 +116,7 @@ struct Build {
                     },
                     &cancel);
             } catch (const cutter::ExportCancelled &) {
-                return std::string("Proxy build cancelled.");
+                return cancelled;
             } catch (const std::exception &e) {
                 return std::string(e.what());
             }
@@ -124,7 +128,46 @@ struct Build {
                result.wait_for(std::chrono::seconds(0)) !=
                    std::future_status::ready;
     }
+    // A centred progress window with a Cancel button.
+    void draw(const char *title) {
+        ImGui::OpenPopup(title);
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        if (!ImGui::BeginPopupModal(title, nullptr,
+                                    ImGuiWindowFlags_AlwaysAutoResize |
+                                        ImGuiWindowFlags_NoMove))
+            return;
+        std::string text;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            text = label;
+        }
+        const int of = total;
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::ProgressBar(of > 0 ? static_cast<float>(done) / of : 0.0f,
+                           ImVec2(ImGui::GetFontSize() * 22, 0));
+        if (ImGui::Button("Cancel"))
+            cancel = true;
+        ImGui::EndPopup();
+    }
 };
+
+// Ask where to save the export. Blocks, so it runs off the UI thread.
+// Empty when the dialog was cancelled or could not be shown.
+std::string pick_export_path(const std::string &dir,
+                             const std::string &default_name) {
+    nfdchar_t *out = nullptr;
+    const nfdfilteritem_t filter[] = {{"Video", "mp4,mkv,mov"}};
+    std::string path;
+    if (NFD_SaveDialog(&out, filter, 1, dir.c_str(),
+                       default_name.c_str()) == NFD_OKAY) {
+        path = out;
+        NFD_FreePath(out);
+        if (fs::path(path).extension().empty())
+            path += ".mp4";
+    }
+    return path;
+}
 
 void write_ppm(const std::string &path, GLFWwindow *win) {
     int w = 0, h = 0;
@@ -213,7 +256,7 @@ private:
             {"period", ImGuiKey_Period}, {"enter", ImGuiKey_Enter},
             {"delete", ImGuiKey_Delete}, {"f1", ImGuiKey_F1},
             {"f2", ImGuiKey_F2},         {"s", ImGuiKey_S},
-            {"y", ImGuiKey_Y},           {"z", ImGuiKey_Z},
+            {"y", ImGuiKey_Y},           {"e", ImGuiKey_E},           {"z", ImGuiKey_Z},
             {"backslash", ImGuiKey_Backslash}, {"equal", ImGuiKey_Equal},
             {"minus", ImGuiKey_Minus},
         };
@@ -264,8 +307,31 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     // proxies are small enough not to need it.
     ui::MpvView view({{"pause", "yes"}, {"hwdec", "no"}});
 
-    Build build;
-    build.start(project, grid, proxies);
+    Job build;
+    auto start_build = [&] {
+        build.start(
+            [p = project, grid, proxies](const Progress &progress,
+                                         const std::atomic<bool> *cancel) {
+                build_proxies(p, grid, proxies, progress, cancel);
+            },
+            "Proxy build cancelled.");
+    };
+    start_build();
+
+    // Export: a save dialog (skipped in the self-test, and when the
+    // desktop has no file-dialog portal), then the render.
+    const bool dialogs = !smoke && NFD_Init() == NFD_OKAY;
+    std::string export_name = name;
+    if (const size_t at = export_name.rfind(".multicam.json");
+        at != std::string::npos)
+        export_name.erase(at);
+    else
+        export_name = fs::path(name).stem().string();
+    export_name += ".mp4";
+    Job exporting;
+    std::future<std::string> picking;
+    std::string export_path;
+    bool want_export = false;
     bool loaded = false;      // mpv has a preview to show
     bool stale = false;       // a nudge changed what the preview must show
     int reload_frame = 0;     // where to come back after a rebuild
@@ -344,6 +410,29 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             }
         }
         const bool busy = build.running();
+
+        // --- export -----------------------------------------------------
+        if (picking.valid() &&
+            picking.wait_for(std::chrono::seconds(0)) ==
+                std::future_status::ready) {
+            export_path = picking.get();
+            if (!export_path.empty())
+                exporting.start(
+                    [p = project, dir, out = export_path](
+                        const Progress &progress,
+                        const std::atomic<bool> *cancel) {
+                        export_programme(p, dir, out, progress, cancel);
+                    },
+                    "Export cancelled.");
+        }
+        if (exporting.result.valid() && !exporting.running()) {
+            const std::string error = exporting.result.get();
+            if (error.empty())
+                say("Exported " + export_path);
+            else
+                say(error, true);
+        }
+        const bool working = exporting.running() || picking.valid();
 
         // --- transport state --------------------------------------------
         const bool paused = view.get_flag("pause");
@@ -458,7 +547,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             reload_frame = std::min(frame, total_frames - 1);
             target = -1;
             want_seek = false;
-            build.start(project, grid, proxies);
+            start_build();
             say("Updating the preview...");
         }
 
@@ -510,7 +599,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
 
         // --- keys -------------------------------------------------------
         ImGuiIO &io = ImGui::GetIO();
-        const bool modal = busy || ask_close;
+        const bool modal = busy || ask_close || working;
         const bool chord = io.KeyAlt || io.KeySuper;
         if (loaded && !modal && !io.WantTextInput && !chord &&
             drag_cut < 0) {
@@ -542,6 +631,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                         say(e.what(), true);
                     }
                 }
+                if (pressed(ImGuiKey_E))
+                    want_export = true;
                 if (pressed(ImGuiKey_Y) ||
                     (pressed(ImGuiKey_Z) && io.KeyShift)) {
                     step_history(true);
@@ -669,6 +760,24 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         if (ImGui::Button("Redo"))
             step_history(true);
         ImGui::SetItemTooltip("Ctrl+Shift+Z");
+        ImGui::SameLine();
+        if (ImGui::Button("Export"))
+            want_export = true;
+        ImGui::SetItemTooltip("Render the programme to a video file "
+                              "(Ctrl+E)");
+        if (want_export) {
+            want_export = false;
+            pause();
+            say("");
+            if (dialogs)
+                picking = std::async(std::launch::async, pick_export_path,
+                                     dir, export_name);
+            else {
+                std::promise<std::string> chosen;
+                chosen.set_value((fs::path(dir) / export_name).string());
+                picking = chosen.get_future();
+            }
+        }
         ImGui::SameLine();
         if (ImGui::Button("Sync & settings"))
             show_sync = !show_sync;
@@ -1028,28 +1137,10 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         }
 
         // --- modals -----------------------------------------------------
-        if (busy) {
-            ImGui::OpenPopup("Preparing the preview");
-            ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always,
-                                    ImVec2(0.5f, 0.5f));
-            if (ImGui::BeginPopupModal("Preparing the preview", nullptr,
-                                       ImGuiWindowFlags_AlwaysAutoResize |
-                                           ImGuiWindowFlags_NoMove)) {
-                std::string label;
-                {
-                    std::lock_guard<std::mutex> lock(build.mutex);
-                    label = build.label;
-                }
-                const int total = build.total;
-                ImGui::TextUnformatted(label.c_str());
-                ImGui::ProgressBar(
-                    total > 0 ? static_cast<float>(build.done) / total : 0.0f,
-                    ImVec2(ImGui::GetFontSize() * 22, 0));
-                if (ImGui::Button("Cancel"))
-                    build.cancel = true;
-                ImGui::EndPopup();
-            }
-        }
+        if (busy)
+            build.draw("Preparing the preview");
+        else if (exporting.running())
+            exporting.draw("Exporting");
         if (ask_close) {
             ImGui::OpenPopup("Unsaved changes");
             ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always,
@@ -1091,7 +1182,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         // Unscripted: three seconds of playback. Scripted: until the
         // script and whatever it set off (a rebuild, a seek) are done.
         const bool smoke_over =
-            scripted ? script.done() && !busy && !stale && target < 0 &&
+            scripted ? script.done() && !busy && !working && !stale &&
+                           target < 0 && !exporting.result.valid() &&
                            !build.result.valid()
                      : std::chrono::steady_clock::now() - smoke_started >
                            std::chrono::seconds(3);
@@ -1110,6 +1202,13 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     build.cancel = true;
     if (build.result.valid())
         build.result.wait();
+    exporting.cancel = true;
+    if (exporting.result.valid())
+        exporting.result.wait();
+    if (picking.valid())
+        picking.wait();
+    if (dialogs)
+        NFD_Quit();
     return 0;
 }
 

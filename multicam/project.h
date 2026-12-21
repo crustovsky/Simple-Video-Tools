@@ -37,6 +37,7 @@ struct Source {
     double start_time = 0.0;
     int fps_num = 0, fps_den = 1;
     int width = 0, height = 0;  // as displayed, rotation applied
+    std::string color_transfer;  // e.g. "bt709", "arib-std-b67" (HLG)
 
     // Placement: source_time = (t - offset) * rate + nudge.
     double offset = 0.0;      // global time of the source's first frame

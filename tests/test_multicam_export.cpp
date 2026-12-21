@@ -1,0 +1,285 @@
+// Export: the plan as pure logic, then a real render from generated
+// sources, checked frame by frame against what each cut should show.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "export.h"
+#include "paths.h"
+#include "project.h"
+#include "subprocess.h"
+
+namespace fs = std::filesystem;
+using multicam::Piece;
+using multicam::Project;
+using multicam::Source;
+
+namespace {
+
+Source clip(const std::string &id, const std::string &device, double offset,
+            double duration) {
+    Source s;
+    s.id = id;
+    s.device = device;
+    s.has_video = true;
+    s.duration = duration;
+    s.offset = offset;
+    s.fps_num = 25;
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("pieces follow the cuts and split where clips begin and end") {
+    Project p;
+    p.width = 1920;
+    p.height = 1080;
+    p.main_device = "A";
+    // 20 s programme. A covers 2 s to 18 s; B has two clips with a gap.
+    p.sources = {clip("x", "X", 0, 20), clip("a", "A", 2, 16),
+                 clip("b1", "B", 1, 5), clip("b2", "B", 10, 4)};
+    p.cuts = {{0, "A"}, {100, "B"}, {300, "A"}};
+    const Source *a = &p.sources[1], *b1 = &p.sources[2],
+                 *b2 = &p.sources[3];
+    const std::vector<Piece> pieces = multicam::plan_pieces(p);
+    CHECK(pieces == std::vector<Piece>{
+                        {0, 50, nullptr},     // A hasn't started
+                        {50, 100, a},
+                        {100, 150, b1},       // b1 ends at 6 s
+                        {150, 250, nullptr},  // between B's clips
+                        {250, 300, b2},
+                        {300, 450, a},
+                        {450, 500, nullptr},  // A stopped at 18 s
+                    });
+    // Always a gapless tiling of the programme.
+    int at = 0;
+    for (const Piece &piece : pieces) {
+        CHECK(piece.first == at);
+        CHECK(piece.last > piece.first);
+        at = piece.last;
+    }
+    CHECK(at == multicam::programme_frames(p));
+}
+
+TEST_CASE("export shows the right frame of the right angle throughout") {
+    std::string ffmpeg, ffprobe;
+    try {
+        ffmpeg = paths::binary_path("ffmpeg");
+        ffprobe = paths::binary_path("ffprobe");
+    } catch (const std::exception &) {
+        SKIP("ffmpeg/ffprobe not found");
+    }
+    const fs::path dir = fs::temp_directory_path() /
+                         ("multicam_export_test_" +
+                          std::to_string(std::rand()));
+    fs::create_directories(dir);
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } cleanup{dir};
+    auto run = [&](std::vector<std::string> cmd) {
+        const subprocess::RunResult r = subprocess::run(cmd);
+        if (r.status != 0)
+            SKIP("could not run " + subprocess::join(cmd) + ": " + r.err);
+        return r.out;
+    };
+    // Frame N is black with a white bar three pixels wide at x = 3N. A
+    // keyframe every 10 frames and B-frames, like a camera, so the main
+    // camera's segments mix stream copies with re-encoded edges.
+    auto coded = [&](const std::string &name, const std::string &size,
+                     int fps, int frames) {
+        run({ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+             "color=c=black:s=" + size + ":r=" + std::to_string(fps) +
+                 ",geq=lum='if(between(X,3*N,3*N+2),235,16)':cb=128:cr=128",
+             "-frames:v", std::to_string(frames), "-c:v", "libx264", "-crf",
+             "12", "-g", "10", "-keyint_min", "10", "-sc_threshold", "0",
+             "-bf", "2", "-pix_fmt", "yuv420p", (dir / name).string()});
+    };
+    coded("a.mp4", "320x180", 25, 90);
+    coded("b.mp4", "320x180", 25, 50);
+    coded("c.mp4", "180x320", 30, 60);  // a phone: portrait, 30 fps
+    run({ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+         "sine=f=440:d=4", (dir / "rec.wav").string()});
+
+    Project p = multicam::import_sources({
+        {"", (dir / "rec.wav").string()},
+        {"A", (dir / "a.mp4").string()},
+        {"B", (dir / "b.mp4").string()},
+        {"B", (dir / "b.mp4").string()},
+        {"C", (dir / "c.mp4").string()},
+    });
+    p.main_device = "A";
+    // Placed by hand: A from frame 10, B at 25 and again at 80, C from
+    // half a second before the programme.
+    p.sources[1].offset = 0.4;
+    p.sources[2].offset = 1.0;
+    p.sources[3].offset = 3.2;
+    p.sources[4].offset = -0.5;
+    REQUIRE(multicam::programme_frames(p) == 100);
+    p.cuts = {{0, "A"}, {13, "C"}, {30, "A"}, {47, "B"}, {86, "A"}};
+
+    // What frame n of the output must be: 'A' or 'B' with a source frame,
+    // 'C' with a source time in frames, or black (source -1).
+    struct Want {
+        char angle;
+        double frame;
+    };
+    auto want = [](const Project &p, int n) -> Want {
+        const std::string &angle = p.cuts[multicam::cut_at(p, n)].angle;
+        if (angle == "A")
+            return {'A', n >= 10 ? n - 10.0 : -1};
+        if (angle == "B")
+            return {'B', n >= 25 && n < 75 ? n - 25.0
+                         : n >= 80         ? n - 80.0
+                                           : -1};
+        // 60 frames at 30 fps from -0.5 s: gone after 1.5 s.
+        return {'C', n < 37 ? (n / 25.0 + 0.5) * 30 : -1};
+    };
+    // Each frame's bar position (centre of the bright columns), or -1.
+    auto bars = [&](const std::string &video) {
+        const std::string raw = video + ".gray";
+        run({ffmpeg, "-v", "error", "-y", "-i", video, "-vf",
+             "scale=320:2:flags=area", "-pix_fmt", "gray", "-f", "rawvideo",
+             raw});
+        std::ifstream f(raw, std::ios::binary);
+        const std::vector<unsigned char> px(
+            (std::istreambuf_iterator<char>(f)),
+            std::istreambuf_iterator<char>());
+        std::vector<double> out;
+        for (size_t at = 0; at + 640 <= px.size(); at += 640) {
+            double sum = 0, weight = 0;
+            for (int x = 0; x < 320; x++)
+                if (px[at + x] > 80) {
+                    sum += x * static_cast<double>(px[at + x]);
+                    weight += px[at + x];
+                }
+            out.push_back(weight > 0 ? sum / weight : -1.0);
+        }
+        return out;
+    };
+    auto check_video = [&](const Project &p, const std::string &video) {
+        // Decodes without a complaint, and has exactly the programme's
+        // frames at its rate, with the master audio alongside.
+        const subprocess::RunResult decode = subprocess::run(
+            {ffmpeg, "-v", "error", "-i", video, "-f", "null", "-"});
+        CHECK(decode.status == 0);
+        CHECK(decode.err == "");
+        CHECK(run({ffprobe, "-v", "error", "-show_entries",
+                   "stream=codec_name,r_frame_rate", "-of", "csv=p=0",
+                   video}) == "h264,25/1\naac,0/0\n");
+        const std::string duration =
+            run({ffprobe, "-v", "error", "-show_entries",
+                 "format=duration", "-of", "csv=p=0", video});
+        CHECK(std::abs(std::stod(duration) - 4.0) < 0.03);
+
+        // Presentation times are one frame apart from start to end: no
+        // part overlaps its neighbour or leaves a hole.
+        std::istringstream lines(
+            run({ffprobe, "-v", "error", "-select_streams", "v",
+                 "-show_entries", "packet=pts_time", "-of", "csv=p=0",
+                 video}));
+        std::vector<double> pts;
+        for (std::string line; std::getline(lines, line);)
+            if (!line.empty())
+                pts.push_back(std::stod(line));
+        std::sort(pts.begin(), pts.end());
+        REQUIRE(pts.size() == 100);
+        int uneven = 0;
+        for (int n = 0; n < 100; n++)
+            uneven += std::abs(pts[n] - pts[0] - n / 25.0) > 0.001;
+        CHECK(uneven == 0);
+        // The picture starts with the audio, not a reorder delay later.
+        CHECK(std::abs(pts[0]) < 0.001);
+        CHECK(run({ffprobe, "-v", "error", "-select_streams", "a",
+                   "-show_entries", "stream=start_time", "-of", "csv=p=0",
+                   video}) == "0.000000\n");
+
+        const std::vector<double> bar = bars(video);
+        REQUIRE(bar.size() == 100);
+        int wrong = 0;
+        for (int n = 0; n < 100; n++) {
+            const Want w = want(p, n);
+            bool ok;
+            if (w.frame < 0) {
+                ok = bar[n] < 0;
+            } else if (w.angle == 'C') {
+                // Pillarboxed: 180x320 becomes 101x180 from x = 109, and
+                // 30 fps becomes 25, so within a source frame or so.
+                const double c = (bar[n] - 109) * 180 / 101 / 3;
+                ok = bar[n] >= 0 && std::abs(c - w.frame) <= 1.3;
+            } else {
+                // Same size and rate as the output: exact.
+                ok = bar[n] >= 0 &&
+                     std::lround((bar[n] - 1) / 3) == std::lround(w.frame);
+            }
+            if (!ok) {
+                wrong++;
+                UNSCOPED_INFO("frame " << n << ": bar at " << bar[n]
+                                       << ", want " << w.angle << " "
+                                       << w.frame);
+            }
+        }
+        CHECK(wrong == 0);
+    };
+    auto cache = [&] {
+        std::set<std::string> names;
+        for (const auto &e : fs::directory_iterator(dir / "proxies/render"))
+            names.insert(e.path().filename().string());
+        return names;
+    };
+
+    const std::string out = (dir / "out.mp4").string();
+    int reports = 0, last_done = -1, last_total = 0;
+    multicam::export_programme(
+        p, dir.string(), out, [&](int done, int total, const std::string &) {
+            reports++;
+            last_done = done;
+            last_total = total;
+        });
+    CHECK(reports > 0);
+    CHECK(last_done == 100);
+    CHECK(last_total == 100);
+    check_video(p, out);
+    // Nothing left behind next to the output.
+    for (const auto &e : fs::directory_iterator(dir))
+        CHECK(e.path().filename().string().find(".part") ==
+              std::string::npos);
+    for (const auto &e : fs::directory_iterator(dir))
+        CHECK(e.path().filename().string().rfind(".multicam-export", 0) != 0);
+
+    // Move one cut and export again, to mkv: still right, and the parts
+    // the change didn't touch come from the cache.
+    const std::set<std::string> before = cache();
+    REQUIRE(!before.empty());
+    p.cuts[4].frame = 90;
+    const std::string out2 = (dir / "out2.mkv").string();
+    multicam::export_programme(p, dir.string(), out2);
+    check_video(p, out2);
+    const std::set<std::string> after = cache();
+    int kept = 0;
+    for (const std::string &name : before)
+        kept += after.contains(name);
+    CHECK(kept == static_cast<int>(before.size()));
+    // Only B's last stretch changed (it now runs four frames longer).
+    CHECK(after.size() == before.size() + 1);
+
+    // Refusals leave nothing behind.
+    CHECK_THROWS(multicam::export_programme(
+        p, dir.string(), (dir / "a.mp4").string()));
+    CHECK(fs::file_size(dir / "a.mp4") > 1000);
+    CHECK_THROWS(multicam::export_programme(
+        p, dir.string(), (dir / "out.webm").string()));
+    CHECK(!fs::exists(dir / "out.webm"));
+}

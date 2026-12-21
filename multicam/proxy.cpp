@@ -29,29 +29,6 @@ std::string fps_text(const Project &p) {
     return std::to_string(p.fps_num) + "/" + std::to_string(p.fps_den);
 }
 
-// FNV-1a, as 16 hex digits: enough to tell cache entries apart.
-std::string hash_hex(const std::string &text) {
-    uint64_t h = 1469598103934665603ull;
-    for (unsigned char c : text) {
-        h ^= c;
-        h *= 1099511628211ull;
-    }
-    char buf[17];
-    std::snprintf(buf, sizeof buf, "%016llx",
-                  static_cast<unsigned long long>(h));
-    return buf;
-}
-
-// Identity of a source file as far as a cache cares: path, size, mtime.
-std::string file_key(const std::string &path) {
-    struct stat st{};
-    if (stat(path.c_str(), &st) != 0)
-        throw std::runtime_error("Cannot read " + path);
-    return path + "|" + std::to_string(st.st_size) + "|" +
-           std::to_string(st.st_mtim.tv_sec) + "." +
-           std::to_string(st.st_mtim.tv_nsec);
-}
-
 // One EDL entry. The %N% form takes the next N bytes as the file name
 // whatever they contain (commas, semicolons, spaces).
 std::string entry(const std::string &path, double start, double length) {
@@ -108,8 +85,6 @@ const std::vector<std::string> H264 = {
 void build_video(const Project &p, const Grid &g, const Source &s,
                  const std::string &out, const std::atomic<bool> *cancel,
                  const std::function<void(int)> &on_frame) {
-    const std::string size =
-        std::to_string(g.tile_w) + ":" + std::to_string(g.tile_h);
     std::vector<std::string> cmd = {
         paths::binary_path("ffmpeg"), "-v", "error", "-y", "-i", s.path,
         "-map", "0:v:0", "-an", "-sn", "-vf",
@@ -117,9 +92,7 @@ void build_video(const Project &p, const Grid &g, const Source &s,
         // stream that starts late is padded with its first frame, so
         // proxy time stays source time), then the tile.
         "setpts=PTS/" + fmt("%.9f", s.rate) + ",fps=" + fps_text(p) +
-            ":start_time=0,scale=" + size +
-            ":force_original_aspect_ratio=decrease,pad=" + size +
-            ":-1:-1,setsar=1"};
+            ":start_time=0," + fit_filter(g.tile_w, g.tile_h)};
     cmd.insert(cmd.end(), H264.begin(), H264.end());
     render(std::move(cmd), "matroska", out, cancel, on_frame);
 }
@@ -136,10 +109,45 @@ void build_black(const Project &p, const Grid &g, const std::string &out,
     render(std::move(cmd), "matroska", out, cancel, nullptr);
 }
 
-// The master audio as the programme hears it: on the main camera's
-// clock, starting at global time 0, exactly the programme long.
 void build_audio(const Project &p, const Source &s, const std::string &out,
                  const std::atomic<bool> *cancel) {
+    render({paths::binary_path("ffmpeg"), "-v", "error", "-y", "-i", s.path,
+            "-map", "0:a:0", "-vn", "-af", programme_audio_filter(p, s),
+            "-c:a", "flac"},
+           "flac", out, cancel, nullptr);
+}
+
+}  // namespace
+
+std::string hash_hex(const std::string &text) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : text) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx",
+                  static_cast<unsigned long long>(h));
+    return buf;
+}
+
+std::string file_key(const std::string &path) {
+    struct stat st{};
+    if (stat(path.c_str(), &st) != 0)
+        throw std::runtime_error("Cannot read " + path);
+    return path + "|" + std::to_string(st.st_size) + "|" +
+           std::to_string(st.st_mtim.tv_sec) + "." +
+           std::to_string(st.st_mtim.tv_nsec);
+}
+
+std::string fit_filter(int width, int height) {
+    const std::string size =
+        std::to_string(width) + ":" + std::to_string(height);
+    return "scale=" + size + ":force_original_aspect_ratio=decrease,pad=" +
+           size + ":-1:-1,setsar=1";
+}
+
+std::string programme_audio_filter(const Project &p, const Source &s) {
     const double length = programme_frames(p) / p.fps();
     // After the rate change sample time is source_time / rate, which is
     // global time minus this:
@@ -153,14 +161,9 @@ void build_audio(const Project &p, const Source &s, const std::string &out,
     else if (shift < 0)
         af += "atrim=start=" + fmt("%.6f", -shift) +
               ",asetpts=PTS-STARTPTS,";
-    af += "apad=whole_dur=" + fmt("%.6f", length) + ",atrim=end=" +
-          fmt("%.6f", length);
-    render({paths::binary_path("ffmpeg"), "-v", "error", "-y", "-i", s.path,
-            "-map", "0:a:0", "-vn", "-af", af, "-c:a", "flac"},
-           "flac", out, cancel, nullptr);
+    return af + "apad=whole_dur=" + fmt("%.6f", length) + ",atrim=end=" +
+           fmt("%.6f", length);
 }
-
-}  // namespace
 
 Grid grid_for(const Project &p) {
     Grid g;
