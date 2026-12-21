@@ -70,6 +70,28 @@ re-encode.
     (`-map 0:v:0 -map 0:a?`). Subtitle, data and cover-art streams can't go
     through the TS intermediates; `VideoInfo::dropped_streams` names what
     is left out.
+12. **Parts are joined by decode time, so every part must lead its
+    pictures by the same amount.** ffmpeg places a part by making its
+    first DTS follow the previous part's last. Pictures only line up if
+    first PTS minus first DTS (the encoder's reorder delay) is the same
+    in every part, and it isn't: nothing for a camera without B-frames,
+    one frame for many, two for the libx264 edges, less for an edge too
+    short to fill the delay. Every such join put two frames on one
+    timestamp and left a hole at the next: all frames present, in order,
+    wrongly timed, on most real cameras. `uniform_lead_args` moves each
+    part's DTS back until it leads by eight frames (`setts`; `pts=PTS`
+    must be spelled out or setts rewrites the PTS as well).
+13. **A part of a few frames can't be placed reliably.** ffmpeg only
+    notices where the next part begins when timestamps jump back more
+    than 0.1 s, so a shorter part was laid over its neighbour; and in a
+    part that short the demuxer hands over audio before video, so the
+    placement is taken from the audio and lands a fraction of a frame
+    off. Two measures: every other part is stamped 100 s away
+    (`-output_ts_offset`) so the boundary is never missed, and
+    `plan_segment` lets a head or tail under a quarter of a second take
+    the neighbouring GOP with it. What remains: a whole segment under a
+    quarter of a second, in a merged export, can start up to one audio
+    frame late (picture and sound together).
 
 Re-encode params: source codec family (libx264/libx265/...), matched
 pix_fmt + colour tags, CRF 18 VBV-capped at 1.5x the source video bitrate
@@ -96,7 +118,10 @@ exactly, copy body on keyframes) and `assert_supported`. `export_e2e` cuts
 generated clips per codec/container with the installed ffmpeg and compares
 every stream-copied frame by `-f framemd5` hash with the source frame it
 must be, and every frame by picture against its neighbourhood in the
-source. Findings 7 to 10 all shipped while exports had exactly the right
-number of frames; add a clip there for any new source type before trusting
-it. Decode test clips with `-fps_mode passthrough`, or ffmpeg's frame
+source, and requires each frame's presentation time to be exactly one
+frame after the last. Findings 7 to 10 all shipped while exports had
+exactly the right number of frames, and 12 and 13 while every frame was
+the right picture in the right order; add a clip there for any new source
+type before trusting it (the clips include streams with no and with one
+B-frame, because the edges' own libx264 settings hide finding 12). Decode test clips with `-fps_mode passthrough`, or ffmpeg's frame
 duplication fakes offsets.
