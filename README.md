@@ -181,9 +181,7 @@ pipeline had to learn the hard way.
 
 ## Status and limits
 
-- Linux only. A Windows port is not planned, though pull requests are
-  welcome (a partial port of the subprocess and paths layer is parked on
-  the `windows-port` branch).
+- Linux only for now. A Windows build is planned.
 - Constant frame rate everywhere. Variable-rate phone footage works as a
   multicam angle (it is re-encoded), not as the trimmer's source or as
   the multicam main camera's copied footage.
