@@ -1,12 +1,18 @@
 # core/CLAUDE.md
 
-Shared by every tool. UI-free, under test.
+Shared by every tool. UI-free, under test (`tests/test_core.cpp` for
+the subprocess runner and the binary lookup, `test_cutter.cpp` and the
+export e2e for the cutter).
 
 - `paths.{h,cpp}`: the single binary resolver. `SVT_FFMPEG` /
   `SVT_FFPROBE` env override (the older `TRIMMER_*` names still work), then next to the executable (release
   tarballs ship ffmpeg there), then PATH.
 - `subprocess.{h,cpp}`: POSIX fork/exec runner. Captured or streamed stdout
-  (ffmpeg `-progress`), a raw-chunk sink for PCM, SIGTERM on cancel. Pipe
+  (ffmpeg `-progress`), a raw-chunk sink for PCM. Cancel sends SIGTERM,
+  then SIGKILL two seconds later by the clock (not by loop rounds: poll
+  returns at once while the child writes). However `run` is left, a
+  callback throwing included, the child is killed and reaped; and
+  `PR_SET_PDEATHSIG` takes children down with a crashed app. Pipe
   fds are O_CLOEXEC from birth (a cross-thread fork could otherwise leak a
   write end and hang the poll loop); children get /dev/null as stdin
   (ffmpeg reads keys from the terminal).
@@ -125,3 +131,11 @@ the right picture in the right order; add a clip there for any new source
 type before trusting it (the clips include streams with no and with one
 B-frame, because the edges' own libx264 settings hide finding 12). Decode test clips with `-fps_mode passthrough`, or ffmpeg's frame
 duplication fakes offsets.
+
+## Re-encoded audio
+
+Parts that are re-encoded take the source audio's bitrate (`-b:a`, from
+the probe; 192k when the source doesn't say), not the encoder's default,
+which for AAC is 128k whatever came in. This matters most for open-GOP
+and MPEG-1/2 sources, where every kept segment is re-encoded whole; the
+trimmer says so when such a source is loaded.

@@ -92,6 +92,13 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
     auto mouse_t = [&] {
         return std::clamp(to_t(io.MousePos.x), 0.0, duration);
     };
+    // The mouse on a whole frame. A seek to a time between two frames
+    // lands on the later one, while the frame the keys act on is rounded
+    // from the same time: until the seek landed, S/I/O could cut one
+    // frame before the picture that then appeared.
+    auto mouse_frame_t = [&] {
+        return fps > 0 ? std::lround(mouse_t() * fps) / fps : mouse_t();
+    };
 
     // ---- wheel zoom over the whole widget ----------------------------
     // Handled before the ruler/clip-bar buttons so a seek issued in the
@@ -118,7 +125,7 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
     // keyframe seeks once an actual drag starts, exact re-land on release.
     ImGui::InvisibleButton("ruler", ImVec2(w, ruler_h));
     if (ImGui::IsItemActivated()) {
-        double t = mouse_t();
+        double t = mouse_frame_t();
         mpv_seek(mpv, t, "absolute+exact");
         set_pending(t);
     }
@@ -206,12 +213,12 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
                 m.selected = *idx;
             // Clicking the clip bar also jumps the playhead there, like
             // the ruler (an edge click must not: it grabs the edge).
-            mpv_seek(mpv, t, "absolute+exact");
-            set_pending(t);
+            mpv_seek(mpv, f / fps, "absolute+exact");
+            set_pending(f / fps);
         }
     }
-    // The model can change under a live drag (the undo/delete keys still
-    // run); a stale index must not deref out of bounds. Abort the drag.
+    // The model can change under a live drag (a load finishing, say); a
+    // stale index must not deref out of bounds. Abort the drag.
     if (edge_seg_ >= static_cast<int>(m.segments.size())) {
         edge_seg_ = -1;
         park_target_ = -1;

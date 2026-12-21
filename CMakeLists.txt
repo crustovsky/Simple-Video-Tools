@@ -168,6 +168,7 @@ install(FILES packaging/icons/multicam.svg
 
 enable_testing()
 add_executable(trimmer_tests
+  tests/test_core.cpp
   tests/test_cutter.cpp
   tests/test_model.cpp
   tests/test_waveform.cpp

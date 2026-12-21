@@ -5,6 +5,7 @@
 //   --smoke: run ~180 frames unpaused, print what mpv reported, exit 0.
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cinttypes>
@@ -74,6 +75,10 @@ struct VideoFbo {
                      GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        // Without clamping, linear filtering at the bottom edge blends in
+        // the top row of the picture (as in ui/mpv_view.cpp).
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glGenFramebuffers(1, &fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
@@ -531,6 +536,14 @@ int main(int argc, char **argv) {
         if (!vinfo.dropped_streams.empty())
             note = "Export keeps video and audio only (leaves out " +
                    vinfo.dropped_streams + ").";
+        // Same for a source that can't be cut without re-encoding: the
+        // name says lossless, so say when it will not be.
+        if (vinfo.open_gop || vinfo.vcodec == "mpeg1video" ||
+            vinfo.vcodec == "mpeg2video")
+            note = "This source can't be stream-copied (" +
+                   std::string(vinfo.open_gop ? "open-GOP" : "MPEG-1/2") +
+                   " video): kept segments are re-encoded on export." +
+                   (note.empty() ? "" : " " + note);
         try {
             if (model->load_sidecar())
                 note = "Restored edits from sidecar." +
@@ -592,6 +605,11 @@ int main(int argc, char **argv) {
                 set_status(NO_FILE_HINT);
             return;
         }
+        // The window was asked to close while the dialog was open: its
+        // answer would start a load or an export, or raise a second
+        // prompt beside "Unsaved edits". Closing wins.
+        if (pending_close)
+            return;
         std::error_code ec;
         switch (o.kind) {
         case Dialog::Open:
@@ -607,6 +625,22 @@ int main(int argc, char **argv) {
             if (!std::filesystem::path(target).has_extension())
                 target +=
                     std::filesystem::path(model->source).extension().string();
+            // And one it has no muxer for, or that can't hold these
+            // codecs, fails the same way: after everything is rendered.
+            {
+                std::string ext =
+                    std::filesystem::path(target).extension().string();
+                for (char &c : ext)
+                    c = static_cast<char>(
+                        std::tolower(static_cast<unsigned char>(c)));
+                if (ext != ".mp4" && ext != ".mov" && ext != ".mkv" &&
+                    ext != ".m4v") {
+                    set_status("Export to .mp4, .mov or .mkv (not " + ext +
+                                   ").",
+                               true);
+                    return;
+                }
+            }
             // The render runs ffmpeg with -y; the source must never be a
             // target or it is destroyed.
             if (std::filesystem::equivalent(target, model->source, ec)) {
@@ -1189,7 +1223,7 @@ int main(int argc, char **argv) {
         // Unsaved edits guard on window close. Waits for cancelled work to
         // wind down first: modals here are siblings, not a stack.
         if (pending_close && !export_future.valid() &&
-            !load_future.valid()) {
+            !load_future.valid() && !dialog_future.valid()) {
             if (!ImGui::IsPopupOpen("Unsaved edits"))
                 ImGui::OpenPopup("Unsaved edits");
             if (ImGui::BeginPopupModal("Unsaved edits", nullptr,

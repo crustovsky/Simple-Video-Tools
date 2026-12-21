@@ -76,7 +76,6 @@ std::string run_checked(const std::vector<std::string> &cmd,
     return r.out;
 }
 
-// Run an ffmpeg render so it can be cancelled mid-flight. Adds
 }  // namespace
 
 void run_ffmpeg(std::vector<std::string> cmd, const std::atomic<bool> *cancel,
@@ -167,8 +166,16 @@ std::vector<std::string> encode_args(const VideoInfo &info) {
         args.insert(args.end(), {"-colorspace", *info.color_space});
     if (info.color_range)
         args.insert(args.end(), {"-color_range", *info.color_range});
-    if (info.acodec)
+    if (info.acodec) {
         args.insert(args.end(), {"-c:a", audio_encoder(*info.acodec)});
+        // At the source's bitrate, not the encoder's default (128k for
+        // AAC whatever came in); 192k when the source doesn't say.
+        const int64_t rate =
+            info.audio_bit_rate
+                ? std::clamp<int64_t>(*info.audio_bit_rate, 64000, 640000)
+                : 192000;
+        args.insert(args.end(), {"-b:a", std::to_string(rate)});
+    }
     return args;
 }
 
@@ -494,8 +501,12 @@ VideoInfo probe(const std::string &source,
     info.video_start = parse_rate(vstream->value("start_time", "0"));
     info.container =
         data.value("format", json::object()).value("format_name", "");
-    if (astream)
+    if (astream) {
         info.acodec = astream->value("codec_name", "");
+        const std::string abr = astream->value("bit_rate", "");
+        if (!abr.empty() && abr != "N/A")
+            info.audio_bit_rate = std::stoll(abr);
+    }
 
     // The whole tool maps frames <-> time via a constant fps. If the
     // stream's average rate disagrees with its nominal rate it's
