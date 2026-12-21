@@ -131,8 +131,6 @@ std::string fmt_seconds(double t) {
 }
 
 // ffmpeg codec args for a re-encoded part, matched to the source codec.
-namespace {
-
 std::vector<std::string> encode_args(const VideoInfo &info) {
     std::optional<std::string> venc = video_encoder(info.vcodec);
     if (!venc)
@@ -180,6 +178,9 @@ std::vector<std::string> encode_args(const VideoInfo &info) {
 // copies. -frames:v bounds the output by an exact frame count;
 // duration-based cuts overshoot by a frame or two under B-frame
 // reordering, which would double-count frames across a splice boundary.
+
+namespace {
+
 // The source timestamp of the first video packet a stream copy seeked to
 // `seek` would write: one packet through -copyts, read back from framecrc.
 std::optional<double> copy_landing(const std::string &source, double seek,
@@ -241,6 +242,8 @@ std::optional<double> verified_copy_seek(const std::string &source,
     return std::nullopt;
 }
 
+}  // namespace
+
 // The join chains parts by decode time: a part's first DTS follows the
 // previous part's last. Pictures then only line up if every part decodes
 // the same distance ahead of what it shows (first PTS minus first DTS).
@@ -267,7 +270,8 @@ std::vector<std::string> uniform_lead_args(double fps) {
 void render_part(const std::string &source, const Part &planned,
                  const VideoInfo &info, const std::string &ts_path,
                  const std::atomic<bool> *cancel,
-                 const std::function<void(int)> &on_frame, bool far) {
+                 const std::function<void(int)> &on_frame, bool far,
+                 bool audio) {
     Part part = planned;
     if (!part.reencode) {
         if (std::optional<double> seek =
@@ -302,7 +306,11 @@ void render_part(const std::string &source, const Part &planned,
     // take text subtitles, data tracks or cover art, and a re-encoded
     // part has no encoder for them ("Encoder not found"); probe() reports
     // what gets left out so the UI can say so at load.
-    cmd.insert(cmd.end(), {"-map", "0:v:0", "-map", "0:a?"});
+    cmd.insert(cmd.end(), {"-map", "0:v:0"});
+    if (audio)
+        cmd.insert(cmd.end(), {"-map", "0:a?"});
+    else
+        cmd.push_back("-an");
     std::vector<std::string> lead = uniform_lead_args(info.fps);
     cmd.insert(cmd.end(), lead.begin(), lead.end());
     // Every other part is stamped 100 s away from its neighbours. The
@@ -316,6 +324,8 @@ void render_part(const std::string &source, const Part &planned,
     cmd.insert(cmd.end(), {"-f", "mpegts", ts_path});
     run_ffmpeg(std::move(cmd), cancel, on_frame);
 }
+
+namespace {
 
 // Join TS parts losslessly into the final container (inferred from ext).
 // MPEG-TS can't carry display rotation, so re-apply the source's rotation
@@ -415,7 +425,7 @@ std::vector<std::string> render_parts(
                 progress(done + std::min(f, cap), total, label);
         };
         render_part(source, part, info, path, cancel, on_frame,
-                    serial++ % 2 == 1);
+                    serial++ % 2 == 1, true);
         done += part.frames;
         if (progress)
             progress(done, total, label);

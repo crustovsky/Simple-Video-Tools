@@ -57,6 +57,20 @@ void build_proxies(const Project &p, const Grid &g, const ProxySet &set,
                    const Progress &progress = nullptr,
                    const std::atomic<bool> *cancel = nullptr);
 
+// The ffmpeg audio filter that turns the master audio source into the
+// programme's audio: on the main camera's clock, starting at global
+// time 0, exactly the programme long, 48 kHz. Preview and export share it.
+std::string programme_audio_filter(const Project &p, const Source &master);
+
+// Scale-and-pad filter fitting any picture into width x height.
+std::string fit_filter(int width, int height);
+
+// Identity of a file as far as a cache cares: path, size, mtime.
+std::string file_key(const std::string &path);
+
+// 16 hex digits of FNV-1a: enough to tell cache entries apart.
+std::string hash_hex(const std::string &text);
+
 // The mpv EDL: one video stream per device in grid order, then the
 // master audio. Pure; build_proxies writes it to set.edl.
 std::string edl_text(const Project &p, const Grid &g, const ProxySet &set);

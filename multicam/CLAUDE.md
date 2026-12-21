@@ -25,15 +25,19 @@ Out of scope (do not add):
 
 ## Status
 
-Milestones 1 to 3 are done: import, sync, project file, proxies, the
-grid preview, live switching and cut editing with undo. Export is next.
-Import still happens on the command line.
+Milestones 1 to 4 are done: import, sync, project file, proxies, the
+grid preview, live switching, cut editing with undo, and export. The
+whole loop works, from the start window or the command line, and it
+installs alongside the trimmer (binary, `packaging/multicam.desktop`,
+icons).
 
 ```sh
+multicam                                 # start window: new or open
 multicam import play.multicam.json rec/take.wav camA/*.MP4 phone=clip.mov
 multicam show play.multicam.json
 multicam proxies play.multicam.json      # optional; the editor does it too
 multicam play.multicam.json              # the editor
+multicam export play.multicam.json out.mp4
 multicam play.multicam.json --smoke out.ppm ["KEYS"]
 ```
 
@@ -53,7 +57,14 @@ Modules:
   placement on the timeline, project file.
 - `proxy.{h,cpp}`: proxy cache, the mpv EDL, the stacking graph.
 - `edit.{h,cpp}`: cut-list operations, coverage ranges, undo history.
+- `export.{h,cpp}`: the plan (`plan_pieces`) and the render.
 - `app.{h,cpp}`: the editor window (uses `ui/`).
+- `launcher.cpp`: the start window. New project: pick the recordings,
+  pick where the project goes, import and sync with progress
+  (`create_project`, the same call the CLI makes). Devices come from the
+  folders; naming them by hand (`DEVICE=FILE`) is CLI only. Its dialogs
+  can't be scripted, so only its first frame is checked
+  (`multicam --smoke out.ppm`).
 - `main.cpp`: entry point and the shell subcommands.
 
 ## Workflow
@@ -89,7 +100,8 @@ Modules:
    - Reaction offset and the replay times are sliders in "Sync &
      settings" (F2). They are not saved; add them to the project file
      only if the defaults turn out wrong in use
-5. **Export.**
+5. **Export** (Ctrl+E, or `multicam export`): a save dialog, then a
+   progress window with Cancel. `.mp4`, `.mkv` or `.mov`.
 
 ## Data model
 
@@ -231,36 +243,73 @@ Also:
 No program monitor in v1. Highlight the active tile while switching, and
 play cut segments by seeking the grid.
 
-## Export (milestone 4)
+## Export
 
-- Output format comes from the main camera: codec, profile, resolution,
-  fps, pixel format.
-- For each segment, map its frames to the source file, then:
-  - **Main camera:** the smart-render path in `core/` (stream-copy between
-    keyframes, re-encode only the edges; whole-segment re-encode for
-    open-GOP sources).
-  - **Other angles:** full re-encode with `core/`'s matched encode
-    parameters, scaled and padded to the output size, forced to the output
-    fps. Seek to the mapped start; the rate is ignored within a segment
-    (50 ppm over a minute is 3 ms).
-  - **No coverage:** black.
-- Every part is an MPEG-TS intermediate bounded by `-frames:v N`, joined
-  with the `concat:` protocol like the trimmer's. Spiked on ffmpeg 9.1: a
-  copied main-camera run, a 30 fps portrait phone segment re-encoded to
-  match, and another copied run joined to exactly 250 frames with
-  monotonic DTS, a clean decode and the right pictures either side of both
-  joins. (The concat demuxer also coped with that simple case; the TS
-  route stays because `core/` already produces and trusts it.)
-- Master audio: mapped through its `rate` (resampled) and offset, trimmed
-  or padded to the programme, muxed over the joined video. Copied when it
-  needs no change, otherwise encoded.
-- Cache intermediates by segment plus settings, so after a tweak only
-  changed segments render. Progress and cancel per part.
-- HDR phone clips into an SDR main camera need tone mapping. Decide when a
-  real clip shows up; until then fail loudly rather than export washed-out
-  pictures.
-- The final file stays trimmer-friendly: CFR, closed GOP (explicit for
-  x265), mp4 or mkv, never MPEG-TS.
+`plan_pieces` turns the cut list into pieces: each segment, split where
+its angle's clips begin and end, so a piece is one clip or black. They
+tile the programme exactly. Then, per piece:
+
+- **Main camera:** `core/`'s smart render (`plan_segment` +
+  `render_part`): stream copy between keyframes, re-encode only the
+  edges, whole-piece re-encode for open-GOP sources. A clip is only
+  copied when it already is what the output is: the reference clip's
+  codec, pixel format and size, the project's frame rate, constant frame
+  rate, no rotation, seekable to the frame. Otherwise it is re-encoded
+  like any other angle.
+- **Other angles:** re-encoded with `core/`'s matched parameters
+  (`encode_args` from the main camera's longest clip), forced to the
+  output rate, scaled and padded to the output size. Seeks to the mapped
+  start; the rate is ignored within a piece (50 ppm over a minute is
+  3 ms). If the clip runs out early its last frame is held, so a part is
+  never short.
+- **No picture:** black.
+- **HDR into SDR:** a PQ or HLG clip in an SDR programme is tone mapped
+  (zscale + tonemap, hable). Checked only as far as "runs and comes out
+  BT.709" on a synthetic HLG clip; judge the look on a real phone clip.
+  SDR into an HDR programme is refused.
+
+Every part is a video-only MPEG-TS file of an exact frame count
+(`-frames:v`), and they are joined with the `concat:` protocol. Three
+things about that join, all found by testing (the first two are findings
+12 and 13 in `core/CLAUDE.md`, which bit the trimmer as well):
+
+0. **Every part carries the same decode lead** (`uniform_lead_args`, on
+   the cached re-encodes here and inside `render_part` for the copies).
+   Without it a main camera whose B-frame delay differs from libx264's
+   gets two frames on one timestamp at each join.
+
+1. **Short parts vanish without `-dts_delta_threshold`.** Each part's
+   timestamps start afresh and ffmpeg chains them by noticing the jump
+   back, but by default only a jump of more than 0.1 s counts. A part of
+   three frames or fewer at 25 fps was laid over its neighbour and the
+   output came up frames short. The join sets the threshold to 5 ms,
+   which is safe here because every part is constant frame rate and
+   video only, and it places even a one-frame piece exactly. (The
+   trimmer's parts carry audio, so it stamps alternate parts 100 s apart
+   instead and keeps a small residue.)
+2. **The picture must be put back at zero.** That chaining goes by decode
+   time, so the first picture lands a reorder delay (two frames) after
+   zero while the audio starts at zero. `-bsf:v setts` shifts the video
+   by its first packet's time.
+
+Master audio comes from the original file through
+`programme_audio_filter` (shared with the preview: rate, offset, padded
+or trimmed to the programme) and is encoded as AAC 256k over the joined
+video.
+
+Re-encoded parts are cached in `<project dir>/proxies/render`, named by
+a hash of source identity, start, length, filter and encoder settings,
+so after a tweak only the changed pieces render again. Stream copies are
+not cached (they are fast, and as large as what they copy); they go in a
+hidden folder next to the output that is removed afterwards. The output
+is written under a hidden `.part` name and renamed when complete.
+Progress counts output frames and Cancel stops the ffmpeg in flight.
+
+The result stays trimmer-friendly: constant frame rate, closed GOP
+(explicit for x265), never MPEG-TS.
+
+Not done: the cache is never pruned (delete `proxies/render` to reclaim
+it); a killed export leaves its hidden temp folder behind.
 
 ## Tests
 
@@ -282,17 +331,27 @@ play cut segments by seeking the grid.
   number (a bar at x = 3N), proxied, rendered through the EDL + stack
   with `mpv --o`, every tile checked on each of 100 output frames. A flat
   grey level per frame does not survive a CRF 23 proxy; position does.
-- **Export (to add):** from a cut list, export, then compare frames at and
-  around each cut with the originals at the mapped times. Pictures, not
-  counts.
+- **Export:** `plan_pieces` as pure logic; then the same bar-coded clips
+  (now with keyframes every 10 frames, the main camera without B-frames
+  and the others with, so copies meet re-encoded edges of a different
+  reorder delay), cut nine ways including into a gap and into pieces of
+  one and two frames, exported to mp4 and again to mkv after moving a
+  cut. Every one of the 100 frames must show the right frame of
+  the right angle or black; presentation times must be exactly one frame
+  apart starting at zero with the audio; the decode must be silent; the
+  second export must reuse the cache; refused exports must leave nothing.
+  Not covered: audio placement (the filter is shared with the preview,
+  which doesn't check it either), HDR, rotated or VFR main cameras.
 
 ## Milestones
 
 1. ~~Import, probe, device grouping, sync, project JSON, tests~~ done
 2. ~~Proxies, grid preview (EDL + lavfi-complex), the app window~~ done
 3. ~~Live switching, cut track, tweaking, undo/redo~~ done
-4. Export (smart-render main camera, re-encode others, join, master audio)
-5. Import and open from the UI (file dialogs), packaging
+4. ~~Export (smart-render main camera, re-encode others, join, master
+   audio)~~ done
+5. ~~New and open from the UI, packaging~~ done. The static release
+   tarball does not carry multicam yet.
 
 ## Shoot-day notes (for the user, not the code)
 

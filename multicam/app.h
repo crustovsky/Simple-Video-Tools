@@ -4,6 +4,8 @@
 
 #include <string>
 
+struct GLFWwindow;
+
 namespace multicam {
 
 // Open the project and run the UI until the window closes. Returns the
@@ -16,5 +18,14 @@ namespace multicam {
 // those keys and stops when they are done.
 int run_app(const std::string &project_path, const std::string &smoke_ppm,
             const std::string &smoke_script);
+
+// The window for starting without a project: make one from recordings
+// or open one. Returns the project to open, or empty if the window was
+// closed. With `smoke_ppm` it draws a few hidden frames, writes the last
+// as a PPM and returns empty.
+std::string run_launcher(const std::string &smoke_ppm);
+
+// Write the window's current frame as a binary PPM.
+void write_ppm(const std::string &path, GLFWwindow *win);
 
 }  // namespace multicam

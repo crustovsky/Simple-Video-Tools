@@ -2,7 +2,7 @@
 
 **Simple Lossless Video Trimmer.** One job: load a long recording, cut it
 on a single-track timeline, export the result losslessly where possible.
-No multi-track, ever. Released (v0.2.1); the export pipeline it drives is
+No multi-track, ever. Released (v0.2.1 was the last trimmer-only release); the export pipeline it drives is
 documented in `core/CLAUDE.md`.
 
 ## Workflow
