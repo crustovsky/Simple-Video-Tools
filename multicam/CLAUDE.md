@@ -148,9 +148,13 @@ Project file: `<name>.multicam.json`, next to the media.
   parent folder when the files come from several folders, else the file
   name.
 - `cuts` are angle changes at **output frame numbers**, sorted, the first
-  at frame 0, each naming a device. Segments are implied. No two
-  neighbouring cuts name the same angle: every operation in `edit.h`
-  normalises.
+  at frame 0, each naming a device. Segments are implied. **A cut stays
+  until the user removes it** (their call): two neighbours may name the
+  same angle, e.g. after a segment was swapped to its neighbour's
+  camera, so the place can be given another camera later. Nothing in
+  `edit.h` merges; only Delete and a live pass over a cut take it away.
+  The export runs through such cuts (`plan_pieces`), so they cost no
+  re-encode.
 - **Programme**: the master audio's span. The master is the longest
   audio-only source, else the longest source with audio; it is also the
   sync reference.
@@ -334,7 +338,7 @@ it); a killed export leaves its hidden temp folder behind.
   camera's clock keeps every source's sync; frame-grid snapping; coverage;
   project file round-trip and validation.
 - **Editing:** every operation in `edit.h`: cuts refused without a
-  picture, neighbours merged, moves stopped at neighbours and at the end
+  picture, cuts kept between segments on one angle, moves stopped at neighbours and at the end
   of coverage, a live pass replacing what it played over, undo/redo.
 - **Preview:** the EDL as text; and clips whose picture encodes the frame
   number (a bar at x = 3N), proxied, rendered through the EDL + stack
