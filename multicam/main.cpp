@@ -20,6 +20,8 @@ const char *USAGE =
     "usage:\n"
     "  multicam PROJECT.multicam.json\n"
     "      Open the editor.\n"
+    "  multicam PROJECT.multicam.json --smoke OUT.ppm [\"KEYS\"]\n"
+    "      Self-test: run hidden, optionally press KEYS, save a screenshot.\n"
     "  multicam import PROJECT.multicam.json [DEVICE=]FILE...\n"
     "      Probe and sync the files and write a new project. Files in\n"
     "      separate folders are grouped by folder; DEVICE= overrides.\n"
@@ -50,9 +52,10 @@ void print(const multicam::Project &p) {
 
 int run(const std::vector<std::string> &args) {
     if (args.size() == 1 && args[0].ends_with(".json"))
-        return multicam::run_app(args[0], "");
-    if (args.size() == 3 && args[1] == "--smoke")
-        return multicam::run_app(args[0], args[2]);
+        return multicam::run_app(args[0], "", "");
+    if ((args.size() == 3 || args.size() == 4) && args[1] == "--smoke")
+        return multicam::run_app(args[0], args[2],
+                                 args.size() == 4 ? args[3] : "");
     if (args.size() == 2 && args[0] == "show") {
         print(multicam::load(args[1]));
         return 0;

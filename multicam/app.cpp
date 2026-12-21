@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -18,6 +21,7 @@
 #include <imgui.h>
 
 #include "cutter.h"
+#include "edit.h"
 #include "mpv_view.h"
 #include "project.h"
 #include "proxy.h"
@@ -44,6 +48,38 @@ ImU32 faded(ImU32 c, int alpha) {
     return (c & ~IM_COL32_A_MASK) | (static_cast<ImU32>(alpha) << 24);
 }
 
+const ImGuiKey NUMBER_KEYS[] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3,
+                                ImGuiKey_4, ImGuiKey_5, ImGuiKey_6,
+                                ImGuiKey_7, ImGuiKey_8, ImGuiKey_9};
+const ImGuiKey KEYPAD_KEYS[] = {ImGuiKey_Keypad1, ImGuiKey_Keypad2,
+                                ImGuiKey_Keypad3, ImGuiKey_Keypad4,
+                                ImGuiKey_Keypad5, ImGuiKey_Keypad6,
+                                ImGuiKey_Keypad7, ImGuiKey_Keypad8,
+                                ImGuiKey_Keypad9};
+
+const char *HELP =
+    "Space            play / pause\n"
+    "Left / Right     step one frame (Shift: one second)\n"
+    "Home / End       start / end of the programme\n"
+    "Up / Down        previous / next cut\n"
+    "\n"
+    "1-9 playing      switch angle live; the pass is written when you stop\n"
+    "1-9 paused       cut to that angle at the playhead\n"
+    "Shift+1-9        change the angle of the whole segment\n"
+    "click a tile     same as its number (Shift: whole segment)\n"
+    "\n"
+    ", / .            move the cut one frame earlier / later (Shift: ten)\n"
+    "Enter            replay the cut\n"
+    "Delete           remove the cut; the segment joins the previous one\n"
+    "drag a cut       move it on the track\n"
+    "\n"
+    "Scroll, + / -    zoom the track    \\  fit\n"
+    "Ctrl+Z           undo      Ctrl+Shift+Z / Ctrl+Y  redo\n"
+    "Ctrl+S           save\n"
+    "F1 / F2          this list / sync and settings\n"
+    "\n"
+    "\"The cut\" is the one that starts the segment under the playhead.";
+
 std::string timecode(int frame, double fps) {
     const int per = std::max(1, static_cast<int>(std::lround(fps)));
     const int s = frame / per;
@@ -62,6 +98,8 @@ struct Build {
     std::string label;
 
     void start(const Project &p, const Grid &g, const ProxySet &set) {
+        cancel = false;
+        done = total = 0;
         result = std::async(std::launch::async, [this, p, g, set] {
             try {
                 build_proxies(
@@ -102,17 +140,122 @@ void write_ppm(const std::string &path, GLFWwindow *win) {
                     3);
 }
 
+// Smoke runs can drive the UI: a script of key names and waits, e.g.
+// "500 2 800 1 space up comma 3000 ctrl+s". A number waits that many
+// milliseconds; "click@X,Y" clicks there (window coordinates); anything
+// else is a key press, with optional ctrl+ and shift+ in front.
+class Script {
+public:
+    explicit Script(const std::string &text) {
+        size_t at = 0;
+        while (at < text.size()) {
+            const size_t end = std::min(text.find(' ', at), text.size());
+            if (end > at)
+                steps_.push_back(text.substr(at, end - at));
+            at = end + 1;
+        }
+    }
+    bool done() const { return next_ >= steps_.size() && !held_; }
+
+    // Call once per UI frame, before the frame begins.
+    void tick() {
+        ImGuiIO &io = ImGui::GetIO();
+        if (held_) {  // release what the last frame pressed
+            if (key_ == ImGuiKey_None)
+                io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            else
+                io.AddKeyEvent(key_, false);
+            io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            io.AddKeyEvent(ImGuiMod_Shift, false);
+            held_ = false;
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (next_ >= steps_.size() || now < wake_)
+            return;
+        std::string step = steps_[next_++];
+        if (std::isdigit(static_cast<unsigned char>(step[0])) &&
+            step.size() > 1) {
+            wake_ = now + std::chrono::milliseconds(std::stoi(step));
+            return;
+        }
+        for (;;) {
+            if (step.starts_with("ctrl+")) {
+                io.AddKeyEvent(ImGuiMod_Ctrl, true);
+                step.erase(0, 5);
+            } else if (step.starts_with("shift+")) {
+                io.AddKeyEvent(ImGuiMod_Shift, true);
+                step.erase(0, 6);
+            } else {
+                break;
+            }
+        }
+        if (step.starts_with("click@")) {
+            const size_t comma = step.find(',');
+            io.AddMousePosEvent(std::stof(step.substr(6, comma - 6)),
+                                std::stof(step.substr(comma + 1)));
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            key_ = ImGuiKey_None;
+        } else {
+            key_ = key_named(step);
+            io.AddKeyEvent(key_, true);
+        }
+        held_ = true;
+    }
+
+private:
+    static ImGuiKey key_named(const std::string &name) {
+        static const std::pair<const char *, ImGuiKey> NAMES[] = {
+            {"space", ImGuiKey_Space},   {"left", ImGuiKey_LeftArrow},
+            {"right", ImGuiKey_RightArrow}, {"up", ImGuiKey_UpArrow},
+            {"down", ImGuiKey_DownArrow}, {"home", ImGuiKey_Home},
+            {"end", ImGuiKey_End},       {"comma", ImGuiKey_Comma},
+            {"period", ImGuiKey_Period}, {"enter", ImGuiKey_Enter},
+            {"delete", ImGuiKey_Delete}, {"f1", ImGuiKey_F1},
+            {"f2", ImGuiKey_F2},         {"s", ImGuiKey_S},
+            {"y", ImGuiKey_Y},           {"z", ImGuiKey_Z},
+            {"backslash", ImGuiKey_Backslash}, {"equal", ImGuiKey_Equal},
+            {"minus", ImGuiKey_Minus},
+        };
+        if (name.size() == 1 && name[0] >= '1' && name[0] <= '9')
+            return NUMBER_KEYS[name[0] - '1'];
+        for (const auto &[n, k] : NAMES)
+            if (name == n)
+                return k;
+        throw std::runtime_error("smoke script: unknown key " + name);
+    }
+
+    std::vector<std::string> steps_;
+    size_t next_ = 0;
+    bool held_ = false;
+    ImGuiKey key_ = ImGuiKey_None;
+    std::chrono::steady_clock::time_point wake_{};
+};
+
+// Tick spacing in seconds for a ruler showing `span` seconds in `width`
+// pixels: the smallest round step whose labels don't crowd.
+double ruler_step(double span, float width, float label_width) {
+    const double want = span * label_width * 1.6 / std::max(1.0f, width);
+    for (double step : {0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0,
+                        300.0, 600.0, 1800.0, 3600.0})
+        if (step >= want)
+            return step;
+    return 7200.0;
+}
+
 }  // namespace
 
-int run_app(const std::string &project_path, const std::string &smoke_ppm) {
+int run_app(const std::string &project_path, const std::string &smoke_ppm,
+            const std::string &smoke_script) {
     const bool smoke = !smoke_ppm.empty();
     Project project = load(project_path);
     const std::string dir =
         fs::absolute(project_path).lexically_normal().parent_path().string();
     const Grid grid = grid_for(project);
-    const ProxySet proxies = proxy_paths(project, grid, dir);
+    ProxySet proxies = proxy_paths(project, grid, dir);
     const double fps = project.fps();
-    const int total_frames = std::max(1, programme_frames(project));
+    const int second = std::max(1, static_cast<int>(std::lround(fps)));
+    int total_frames = std::max(1, programme_frames(project));
 
     const std::string name = fs::path(project_path).filename().string();
     ui::Window window("multicam", (name + " - multicam").c_str(), 1280, 800,
@@ -123,39 +266,86 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm) {
 
     Build build;
     build.start(project, grid, proxies);
-    bool loaded = false;
+    bool loaded = false;      // mpv has a preview to show
+    bool stale = false;       // a nudge changed what the preview must show
+    int reload_frame = 0;     // where to come back after a rebuild
+
+    History history;
+    bool dirty = false;
+    bool title_dirty = false;
     std::string status = "Building proxies...";
     bool status_error = false;
+    auto say = [&](std::string text, bool error = false) {
+        status = std::move(text);
+        status_error = error;
+    };
 
     int target = -1;         // frame of a seek not yet landed, or -1
     bool want_seek = false;  // target still has to be sent to mpv
-    int smoke_frames = 0;
+    bool play_on_land = false;
+    int settle = 0;  // frames waited for a sent seek to show up
 
-    while (!window.should_close()) {
+    std::vector<Cut> pass;  // live switches not yet written to the cuts
+
+    // Replaying a cut: play from before it to after it, then come back.
+    struct {
+        bool active = false;
+        int stop = 0, back = 0;
+    } review;
+    int reaction = static_cast<int>(std::lround(0.2 * fps));  // frames
+    float pre_roll = 2.0f, post_roll = 1.0f;                  // seconds
+
+    double view0 = 0.0, view1 = total_frames;  // frames the track shows
+    int drag_cut = -1;
+    bool drag_recorded = false;
+
+    bool show_help = false, show_sync = false, ask_close = false;
+    std::chrono::steady_clock::time_point smoke_started{};
+    Script script(smoke_script);
+    const bool scripted = smoke && !smoke_script.empty();
+
+    while (!window.should_close() || ask_close) {
+        if (scripted && loaded)
+            script.tick();
         window.begin_frame();
         if (!view.pump_events())
             break;
+        if (window.should_close() && dirty && !smoke) {
+            window.set_should_close(false);
+            ask_close = true;
+        }
+        if (title_dirty != dirty) {
+            title_dirty = dirty;
+            window.set_title((dirty ? "*" : "") + name + " - multicam");
+        }
 
-        if (!loaded && build.result.valid() && !build.running()) {
+        // --- preview (re)builds ----------------------------------------
+        if (build.result.valid() && !build.running()) {
             const std::string error = build.result.get();
             if (!error.empty()) {
-                status = error;
-                status_error = true;
+                say(error, true);
                 if (smoke) {
                     std::fprintf(stderr, "multicam: %s\n", error.c_str());
                     return 1;
                 }
             } else {
+                char start[32];
+                std::snprintf(start, sizeof start, "%.6f",
+                              reload_frame / fps);
+                view.set("start", start);
                 view.set("lavfi-complex",
                          lavfi_graph(grid, !proxies.audio.empty()));
                 view.command({"loadfile", proxies.edl});
                 loaded = true;
-                status = "";
-                if (smoke)
+                say("");
+                if (smoke && !scripted)
                     view.set_flag("pause", false);
+                smoke_started = std::chrono::steady_clock::now();
             }
         }
+        const bool busy = build.running();
 
+        // --- transport state --------------------------------------------
         const bool paused = view.get_flag("pause");
         const bool seeking = view.get_flag("seeking");
         const int mpv_frame = std::clamp(
@@ -168,39 +358,279 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm) {
             std::snprintf(ts, sizeof ts, "%.6f", target / fps);
             view.command({"seek", ts, "absolute+exact"});
             want_seek = false;
-        } else if (!want_seek && !seeking && target == mpv_frame) {
+            settle = 0;
+        } else if (!want_seek && !seeking && target >= 0 &&
+                   (target == mpv_frame || ++settle > 15)) {
+            // Landed; or mpv settled somewhere else (the very end, say)
+            // and waiting longer would pin the playhead for good.
             target = -1;
+            if (play_on_land) {
+                play_on_land = false;
+                view.set_flag("pause", false);
+            }
         }
         // The playhead as drawn: where the user put it, until mpv lands.
-        const int frame = target >= 0 && paused ? target : mpv_frame;
+        int frame = target >= 0 ? target : mpv_frame;
+
         auto seek = [&](int f) {
             target = std::clamp(f, 0, total_frames - 1);
             want_seek = true;
         };
+        // Write the live pass into the cut list.
+        auto commit_pass = [&](int stop) {
+            if (pass.empty())
+                return;
+            history.checkpoint(project);
+            record_pass(project, pass, stop);
+            say(std::to_string(pass.size()) + " switch(es) recorded.");
+            pass.clear();
+            dirty = true;
+        };
+        // Every way of stopping playback goes through here.
+        auto pause = [&] {
+            commit_pass(mpv_frame);
+            play_on_land = false;
+            review.active = false;
+            view.set_flag("pause", true);
+        };
+        auto play = [&] {
+            target = -1;
+            want_seek = false;
+            view.set_flag("pause", false);
+        };
+        // Try an edit on a copy; keep it, with an undo step, if it took.
+        auto edit = [&](const std::function<bool(Project &)> &change) {
+            Project trial = project;
+            if (!change(trial))
+                return false;
+            history.checkpoint(project);
+            project = std::move(trial);
+            dirty = true;
+            return true;
+        };
+        auto start_review = [&](int cut_frame) {
+            pause();
+            review.active = true;
+            review.back = cut_frame;
+            review.stop = std::min(
+                total_frames - 1,
+                cut_frame + static_cast<int>(post_roll * fps));
+            seek(cut_frame - static_cast<int>(pre_roll * fps));
+            play_on_land = true;
+        };
+        auto nudges = [&] {
+            std::vector<double> out;
+            for (const Source &s : project.sources)
+                out.push_back(s.nudge);
+            return out;
+        };
+        // Undo or redo; the preview is laid out again only if a nudge
+        // came or went with it.
+        auto step_history = [&](bool redo) {
+            pause();
+            const std::vector<double> before = nudges();
+            if (!(redo ? history.redo(project) : history.undo(project)))
+                return;
+            dirty = true;
+            stale = stale || nudges() != before;
+            say(redo ? "Redone." : "Undone.");
+        };
 
-        ImGuiIO &io = ImGui::GetIO();
-        const bool modal = build.running();
-        if (loaded && !modal && !io.WantTextInput) {
-            const int second = std::max(1, static_cast<int>(std::lround(fps)));
-            const int step = io.KeyShift ? second : 1;
-            if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
-                target = -1;
-                view.set_flag("pause", !paused);
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
-                view.set_flag("pause", true);
-                seek(frame - step);
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
-                view.set_flag("pause", true);
-                seek(frame + step);
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_Home, false))
-                seek(0);
-            if (ImGui::IsKeyPressed(ImGuiKey_End, false))
-                seek(total_frames - 1);
+        // Playback ran into the end, or a review reached its stop.
+        if (!pass.empty() && paused && !busy)
+            commit_pass(mpv_frame);
+        if (review.active && !paused && target < 0 &&
+            mpv_frame >= review.stop) {
+            const int back = review.back;
+            pause();
+            seek(back);
+            frame = back;
         }
 
+        // A nudge moved something: lay the preview out again, and rebuild
+        // the audio if it was the master that moved.
+        if (stale && !busy && paused) {
+            stale = false;
+            const ProxySet next = proxy_paths(project, grid, dir);
+            total_frames = std::max(1, programme_frames(project));
+            view1 = std::min(view1, static_cast<double>(total_frames));
+            proxies = next;
+            reload_frame = std::min(frame, total_frames - 1);
+            target = -1;
+            want_seek = false;
+            build.start(project, grid, proxies);
+            say("Updating the preview...");
+        }
+
+        // Edits made while a cut is replaying belong to that cut, not to
+        // wherever the replay happens to be.
+        const int edit_frame = review.active ? review.back : frame;
+
+        // Number key or tile click.
+        auto choose = [&](size_t i, bool whole_segment) {
+            if (i >= grid.devices.size() || !loaded)
+                return;
+            const std::string &device = grid.devices[i];
+            if (!paused && !review.active) {
+                // Live: the hand is late, so the cut goes a little
+                // earlier, but never before the previous switch.
+                int f = std::max(0, mpv_frame - reaction);
+                if (!pass.empty())
+                    f = std::max(f, pass.back().frame + 1);
+                const std::string &on_air =
+                    pass.empty() ? project.cuts[cut_at(project, f)].angle
+                                 : pass.back().angle;
+                if (on_air == device)
+                    return;
+                if (!coverage(project, device, f)) {
+                    say(device + " has no picture here.", true);
+                    return;
+                }
+                pass.push_back({f, device});
+                return;
+            }
+            const int at = edit_frame;
+            if (review.active) {
+                pause();
+                seek(at);
+            }
+            const bool ok = edit([&](Project &p) {
+                return whole_segment ? set_angle(p, cut_at(p, at), device)
+                                     : cut_to(p, at, device);
+            });
+            if (ok)
+                say(whole_segment ? "Segment changed to " + device + "."
+                                  : "Cut to " + device + ".");
+            else if (!coverage(project, device,
+                               whole_segment
+                                   ? project.cuts[cut_at(project, at)].frame
+                                   : at))
+                say(device + " has no picture here.", true);
+        };
+
+        // --- keys -------------------------------------------------------
+        ImGuiIO &io = ImGui::GetIO();
+        const bool modal = busy || ask_close;
+        const bool chord = io.KeyAlt || io.KeySuper;
+        if (loaded && !modal && !io.WantTextInput && !chord &&
+            drag_cut < 0) {
+            auto pressed = [](ImGuiKey k, bool repeat = false) {
+                return ImGui::IsKeyPressed(k, repeat);
+            };
+            const int focus = cut_at(project, edit_frame);  // "the cut"
+            auto nudge_cut = [&](int by) {
+                if (focus == 0) {
+                    say("The first cut can't move.", true);
+                    return;
+                }
+                int landed = -1;
+                edit([&](Project &p) {
+                    landed = move_cut(p, focus, p.cuts[focus].frame + by);
+                    return landed != project.cuts[focus].frame;
+                });
+                if (landed >= 0)
+                    start_review(landed);
+            };
+            if (io.KeyCtrl) {
+                if (pressed(ImGuiKey_S)) {
+                    pause();
+                    try {
+                        save(project, project_path);
+                        dirty = false;
+                        say("Saved.");
+                    } catch (const std::exception &e) {
+                        say(e.what(), true);
+                    }
+                }
+                if (pressed(ImGuiKey_Y) ||
+                    (pressed(ImGuiKey_Z) && io.KeyShift)) {
+                    step_history(true);
+                } else if (pressed(ImGuiKey_Z)) {
+                    step_history(false);
+                }
+            } else {
+                if (pressed(ImGuiKey_Space)) {
+                    if (paused && !review.active)
+                        play();
+                    else
+                        pause();
+                }
+                const int step = io.KeyShift ? second : 1;
+                if (pressed(ImGuiKey_LeftArrow, true)) {
+                    pause();
+                    seek(edit_frame - step);
+                }
+                if (pressed(ImGuiKey_RightArrow, true)) {
+                    pause();
+                    seek(edit_frame + step);
+                }
+                if (pressed(ImGuiKey_Home)) {
+                    pause();
+                    seek(0);
+                }
+                if (pressed(ImGuiKey_End)) {
+                    pause();
+                    seek(total_frames - 1);
+                }
+                if (pressed(ImGuiKey_UpArrow, true)) {
+                    pause();
+                    // On a cut already: go to the one before it.
+                    const int at = project.cuts[focus].frame == edit_frame
+                                       ? std::max(0, focus - 1)
+                                       : focus;
+                    seek(project.cuts[at].frame);
+                }
+                if (pressed(ImGuiKey_DownArrow, true)) {
+                    pause();
+                    if (focus + 1 < static_cast<int>(project.cuts.size()))
+                        seek(project.cuts[focus + 1].frame);
+                }
+                if (pressed(ImGuiKey_Comma, true))
+                    nudge_cut(io.KeyShift ? -10 : -1);
+                if (pressed(ImGuiKey_Period, true))
+                    nudge_cut(io.KeyShift ? 10 : 1);
+                if (pressed(ImGuiKey_Enter) ||
+                    pressed(ImGuiKey_KeypadEnter)) {
+                    if (focus > 0)
+                        start_review(project.cuts[focus].frame);
+                }
+                if (pressed(ImGuiKey_Delete) ||
+                    pressed(ImGuiKey_Backspace)) {
+                    pause();
+                    if (edit([&](Project &p) {
+                            return remove_cut(p, focus);
+                        }))
+                        say("Cut removed.");
+                    else
+                        say("The first cut can't be removed.", true);
+                }
+                for (size_t i = 0; i < std::size(NUMBER_KEYS); i++)
+                    if (pressed(NUMBER_KEYS[i]) || pressed(KEYPAD_KEYS[i]))
+                        choose(i, io.KeyShift);
+                if (pressed(ImGuiKey_Backslash)) {
+                    view0 = 0.0;
+                    view1 = total_frames;
+                }
+                if (pressed(ImGuiKey_F1))
+                    show_help = !show_help;
+                if (pressed(ImGuiKey_F2))
+                    show_sync = !show_sync;
+            }
+        }
+
+        // What is on air and on the track right now: the cut list, plus
+        // the pass being recorded. Worked out after the keys, which may
+        // have changed either.
+        Project live_copy;
+        const Project *shown = &project;
+        if (!pass.empty()) {
+            live_copy = project;
+            record_pass(live_copy, pass, mpv_frame + 1);
+            shown = &live_copy;
+        }
+        frame = target >= 0 ? target : mpv_frame;
+
+        // --- layout -----------------------------------------------------
         const ImGuiViewport *vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->WorkPos);
         ImGui::SetNextWindowSize(vp->WorkSize);
@@ -211,23 +641,61 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm) {
                          ImGuiWindowFlags_NoBringToFrontOnFocus);
         const ImGuiStyle &style = ImGui::GetStyle();
 
-        ImGui::BeginDisabled(!loaded);
+        ImGui::BeginDisabled(!loaded || modal);
         if (ImGui::Button(paused ? "Play" : "Pause")) {
-            target = -1;
-            view.set_flag("pause", !paused);
+            if (paused && !review.active)
+                play();
+            else
+                pause();
         }
         ImGui::SetItemTooltip("Space");
+        ImGui::SameLine();
+        if (ImGui::Button("Save")) {
+            pause();
+            try {
+                save(project, project_path);
+                dirty = false;
+                say("Saved.");
+            } catch (const std::exception &e) {
+                say(e.what(), true);
+            }
+        }
+        ImGui::SetItemTooltip("Ctrl+S");
+        ImGui::SameLine();
+        if (ImGui::Button("Undo"))
+            step_history(false);
+        ImGui::SetItemTooltip("Ctrl+Z");
+        ImGui::SameLine();
+        if (ImGui::Button("Redo"))
+            step_history(true);
+        ImGui::SetItemTooltip("Ctrl+Shift+Z");
+        ImGui::SameLine();
+        if (ImGui::Button("Sync & settings"))
+            show_sync = !show_sync;
+        ImGui::SetItemTooltip(
+            "Sync confidence, manual nudges, switching and replay timing "
+            "(F2)");
+        ImGui::SameLine();
+        if (ImGui::Button("Help"))
+            show_help = !show_help;
+        ImGui::SetItemTooltip("F1");
         ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::Text("%s / %s", timecode(frame, fps).c_str(),
+        ImGui::Text("  %s / %s", timecode(frame, fps).c_str(),
                     timecode(total_frames, fps).c_str());
+        if (!pass.empty()) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f),
+                               "  REC %zu", pass.size());
+        }
 
-        const float track_h = ImGui::GetFrameHeight() * 1.6f;
+        const float ruler_h = ImGui::GetTextLineHeight() + 4;
+        const float bar_h = ImGui::GetFrameHeight() * 1.6f;
+        const float track_h = ruler_h + bar_h;
         const float bottom = track_h + ImGui::GetTextLineHeightWithSpacing() +
                              style.ItemSpacing.y * 2;
         ImVec2 avail = ImGui::GetContentRegionAvail();
         const ImVec2 area(avail.x, avail.y - bottom);
-        const int active = cut_at(project, frame);
 
         // --- the grid ---------------------------------------------------
         if (area.x > 16 && area.y > 16) {
@@ -249,6 +717,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm) {
                 ImGui::Image(tex, size);
             else
                 ImGui::Dummy(size);
+            const bool clicked = !modal && ImGui::IsItemHovered() &&
+                                 ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 
             ImDrawList *draw = ImGui::GetWindowDrawList();
             const ImVec2 tile(size.x / grid.cols, size.y / grid.rows);
@@ -257,36 +727,35 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm) {
                 const ImVec2 a(origin.x + tile.x * (i % grid.cols),
                                origin.y + tile.y * (i / grid.cols));
                 const ImVec2 b(a.x + tile.x, a.y + tile.y);
-                const bool on = project.cuts[active].angle == device;
-                if (on)
-                    draw->AddRect(ImVec2(a.x + 1.5f, a.y + 1.5f),
-                                  ImVec2(b.x - 1.5f, b.y - 1.5f),
-                                  angle_colour(i), 0.0f, 0, 3.0f);
+                if (clicked && io.MousePos.x >= a.x && io.MousePos.x < b.x &&
+                    io.MousePos.y >= a.y && io.MousePos.y < b.y)
+                    choose(i, io.KeyShift);
+                // (A click just above may have changed the cuts.)
+                if (shown->cuts[cut_at(*shown, frame)].angle == device)
+                    draw->AddRect(ImVec2(a.x + 2, a.y + 2),
+                                  ImVec2(b.x - 2, b.y - 2), angle_colour(i),
+                                  0.0f, 0, 4.0f);
                 // "1 camA", plus what is wrong with it if anything.
                 std::string label = std::to_string(i + 1) + "  " + device;
                 bool warn = false;
-                if (!coverage(project, device, frame)) {
-                    label += "  (no picture)";
-                } else {
-                    const Source *s = coverage(project, device, frame);
+                if (const Source *s = coverage(project, device, frame)) {
                     if (s->id != project.sync_reference &&
                         s->confidence < sync::MIN_CONFIDENCE) {
                         label += "  check sync";
                         warn = true;
                     }
+                } else {
+                    label += "  (no picture)";
                 }
                 const ImVec2 text = ImGui::CalcTextSize(label.c_str());
                 const ImVec2 pad = style.FramePadding;
-                const ImVec2 la(a.x + 6, a.y + 6);
-                draw->AddRectFilled(
-                    la,
-                    ImVec2(la.x + text.x + pad.x * 2,
-                           la.y + text.y + pad.y * 2),
-                    IM_COL32(0, 0, 0, 170), 3.0f);
-                draw->AddRectFilled(la,
-                                    ImVec2(la.x + 3, la.y + text.y + pad.y * 2),
+                const ImVec2 la(a.x + 8, a.y + 8);
+                const ImVec2 lb(la.x + text.x + pad.x * 2 + 3,
+                                la.y + text.y + pad.y * 2);
+                draw->AddRectFilled(la, lb, IM_COL32(0, 0, 0, 170), 3.0f);
+                draw->AddRectFilled(la, ImVec2(la.x + 3, lb.y),
                                     angle_colour(i));
-                draw->AddText(ImVec2(la.x + pad.x + 2, la.y + pad.y),
+                draw->AddText(ImVec2(la.x + pad.x + 3, la.y + pad.y),
                               warn ? IM_COL32(255, 120, 110, 255)
                                    : IM_COL32(235, 235, 235, 255),
                               label.c_str());
@@ -299,36 +768,161 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm) {
             avail = ImGui::GetContentRegionAvail();
             const ImVec2 a = ImGui::GetCursorScreenPos();
             const ImVec2 b(a.x + avail.x, a.y + track_h);
+            const float bar_top = a.y + ruler_h;
             ImGui::InvisibleButton("track", ImVec2(avail.x, track_h));
-            auto x_of = [&](int f) {
-                return a.x + (b.x - a.x) * static_cast<float>(f) /
-                                 static_cast<float>(total_frames);
+            const bool hovered = ImGui::IsItemHovered() && !modal;
+            const bool held = ImGui::IsItemActive() && !modal;
+            auto x_of = [&](double f) {
+                return a.x + static_cast<float>((f - view0) /
+                                                (view1 - view0)) *
+                                 (b.x - a.x);
             };
-            if (loaded && ImGui::IsItemActive()) {
-                const float t = (io.MousePos.x - a.x) / (b.x - a.x);
-                view.set_flag("pause", true);
-                seek(static_cast<int>(t * static_cast<float>(total_frames)));
+            auto frame_at = [&](float x) {
+                return static_cast<int>(std::lround(
+                    view0 + (x - a.x) / (b.x - a.x) * (view1 - view0)));
+            };
+
+            // Zoom about the cursor; keep at least two seconds in view.
+            float wheel = hovered ? io.MouseWheel : 0.0f;
+            if (!modal && !io.WantTextInput && !io.KeyCtrl) {
+                if (ImGui::IsKeyPressed(ImGuiKey_Equal, true) ||
+                    ImGui::IsKeyPressed(ImGuiKey_KeypadAdd, true))
+                    wheel += 1;
+                if (ImGui::IsKeyPressed(ImGuiKey_Minus, true) ||
+                    ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, true))
+                    wheel -= 1;
             }
+            if (wheel != 0.0f) {
+                const double centre =
+                    hovered && io.MouseWheel != 0.0f
+                        ? view0 + (io.MousePos.x - a.x) / (b.x - a.x) *
+                                      (view1 - view0)
+                        : frame;
+                const double span = std::clamp(
+                    (view1 - view0) * std::pow(0.8, wheel),
+                    std::min(2.0 * second, static_cast<double>(total_frames)),
+                    static_cast<double>(total_frames));
+                const double t = (centre - view0) / (view1 - view0);
+                view0 = std::clamp(centre - t * span, 0.0,
+                                   total_frames - span);
+                view1 = view0 + span;
+            }
+            // While playing, turn the page when the playhead leaves.
+            if (!paused && (frame < view0 || frame >= view1)) {
+                const double span = view1 - view0;
+                view0 = std::clamp(static_cast<double>(frame), 0.0,
+                                   total_frames - span);
+                view1 = view0 + span;
+            }
+
+            // A cut within reach of the cursor can be dragged.
+            int near_cut = -1;
+            if (hovered && io.MousePos.y >= bar_top && paused)
+                for (size_t c = 1; c < project.cuts.size(); c++)
+                    if (std::abs(x_of(project.cuts[c].frame) -
+                                 io.MousePos.x) <= 6.0f)
+                        near_cut = static_cast<int>(c);
+            if (near_cut >= 0 || drag_cut >= 0)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            if (loaded && ImGui::IsItemActivated()) {
+                drag_cut = near_cut;
+                drag_recorded = false;
+                if (drag_cut < 0)
+                    pause();
+            }
+            if (loaded && held) {
+                const int f = frame_at(io.MousePos.x);
+                if (drag_cut >= 0) {
+                    if (f != project.cuts[drag_cut].frame) {
+                        // The whole drag is one undo step.
+                        if (!drag_recorded) {
+                            history.checkpoint(project);
+                            drag_recorded = true;
+                            dirty = true;
+                        }
+                        seek(move_cut(project, drag_cut, f));
+                    }
+                } else {
+                    seek(f);
+                }
+            }
+            if (!held)
+                drag_cut = -1;
+
             ImDrawList *draw = ImGui::GetWindowDrawList();
-            draw->AddRectFilled(a, b, IM_COL32(30, 30, 34, 255));
-            for (size_t c = 0; c < project.cuts.size(); c++) {
-                const int from = project.cuts[c].frame;
-                const int to = c + 1 < project.cuts.size()
-                                   ? project.cuts[c + 1].frame
+            const int active = cut_at(*shown, frame);
+            draw->PushClipRect(a, b, true);
+            draw->AddRectFilled(ImVec2(a.x, bar_top), b,
+                                IM_COL32(30, 30, 34, 255));
+            // Ruler.
+            const double span_s = (view1 - view0) / fps;
+            const double step =
+                ruler_step(span_s, b.x - a.x,
+                           ImGui::CalcTextSize("00:00:00").x);
+            for (double t = std::floor(view0 / fps / step) * step;
+                 t <= view1 / fps; t += step) {
+                const float x = x_of(t * fps);
+                draw->AddLine(ImVec2(x, a.y + ruler_h - 4),
+                              ImVec2(x, bar_top), IM_COL32(120, 120, 130, 255));
+                char buf[32];
+                const int s = static_cast<int>(t);
+                if (step < 1.0)
+                    std::snprintf(buf, sizeof buf, "%02d:%02d:%04.1f",
+                                  s / 3600, s / 60 % 60,
+                                  std::fmod(t, 60.0));
+                else
+                    std::snprintf(buf, sizeof buf, "%02d:%02d:%02d",
+                                  s / 3600, s / 60 % 60, s % 60);
+                draw->AddText(ImVec2(x + 3, a.y), IM_COL32(150, 150, 160, 255),
+                              buf);
+            }
+            // Segments, with the stretches that have no picture marked.
+            for (size_t c = 0; c < shown->cuts.size(); c++) {
+                const int from = shown->cuts[c].frame;
+                const int to = c + 1 < shown->cuts.size()
+                                   ? shown->cuts[c + 1].frame
                                    : total_frames;
-                const size_t device =
+                if (to < view0 || from > view1)
+                    continue;
+                const std::string &device = shown->cuts[c].angle;
+                const size_t index =
                     std::find(grid.devices.begin(), grid.devices.end(),
-                              project.cuts[c].angle) -
+                              device) -
                     grid.devices.begin();
+                const ImVec2 sa(x_of(from), bar_top + 2);
+                const ImVec2 sb(x_of(to) - 1, b.y - 2);
                 draw->AddRectFilled(
-                    ImVec2(x_of(from), a.y + 2), ImVec2(x_of(to) - 1, b.y - 2),
-                    faded(angle_colour(device),
-                          static_cast<int>(c) == active ? 230 : 150),
+                    sa, sb,
+                    faded(angle_colour(index),
+                          static_cast<int>(c) == active ? 235 : 150),
                     2.0f);
+                int gap_from = from;
+                auto mark_gap = [&](int g0, int g1) {
+                    if (g0 < g1)
+                        draw->AddRectFilled(
+                            ImVec2(x_of(g0), bar_top + bar_h * 0.55f),
+                            ImVec2(x_of(g1), b.y - 2),
+                            IM_COL32(20, 20, 22, 235));
+                };
+                for (const auto &[first, last] :
+                     covered_ranges(*shown, device)) {
+                    mark_gap(gap_from, std::min(first, to));
+                    gap_from = std::max(gap_from, last);
+                }
+                mark_gap(gap_from, to);
+                if (sb.x - sa.x > 40) {
+                    draw->PushClipRect(sa, sb, true);
+                    draw->AddText(
+                        ImVec2(std::max(sa.x, a.x) + 5, sa.y + 2),
+                        IM_COL32(10, 10, 12, 255),
+                        (std::to_string(index + 1) + " " + device).c_str());
+                    draw->PopClipRect();
+                }
             }
             const float px = x_of(frame);
-            draw->AddLine(ImVec2(px, a.y - 2), ImVec2(px, b.y + 2),
+            draw->AddLine(ImVec2(px, a.y), ImVec2(px, b.y),
                           IM_COL32(255, 255, 255, 255), 2.0f);
+            draw->PopClipRect();
         }
 
         if (status_error)
@@ -338,11 +932,107 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm) {
             ImGui::TextUnformatted(status.c_str());
         ImGui::End();
 
-        if (build.running()) {
-            ImGui::OpenPopup("Building proxies");
+        // --- sync review ------------------------------------------------
+        if (show_sync) {
+            ImGui::SetNextWindowSize(
+                ImVec2(ImGui::GetFontSize() * 44, 0), ImGuiCond_Appearing);
+            if (ImGui::Begin("Sync & settings", &show_sync,
+                             ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_NoCollapse)) {
+                ImGui::TextWrapped(
+                    "Confidence under %.0f means the audio match is weak: "
+                    "check that angle against the others and nudge it. A "
+                    "positive nudge shows a later moment of that "
+                    "recording. Video moves in frames, audio in "
+                    "milliseconds.",
+                    sync::MIN_CONFIDENCE);
+                if (ImGui::BeginTable("sources", 5,
+                                      ImGuiTableFlags_RowBg |
+                                          ImGuiTableFlags_SizingStretchProp)) {
+                    ImGui::TableSetupColumn("Source");
+                    ImGui::TableSetupColumn("Device");
+                    ImGui::TableSetupColumn("Confidence");
+                    ImGui::TableSetupColumn("Drift");
+                    ImGui::TableSetupColumn("Nudge");
+                    ImGui::TableHeadersRow();
+                    for (size_t i = 0; i < project.sources.size(); i++) {
+                        const Source &s = project.sources[i];
+                        ImGui::PushID(static_cast<int>(i));
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        ImGui::TextUnformatted(s.id.c_str());
+                        ImGui::TableNextColumn();
+                        ImGui::TextUnformatted(s.device.c_str());
+                        ImGui::TableNextColumn();
+                        if (s.id == project.sync_reference)
+                            ImGui::TextDisabled("reference");
+                        else if (s.confidence < sync::MIN_CONFIDENCE)
+                            ImGui::TextColored(
+                                ImVec4(1.0f, 0.45f, 0.4f, 1.0f),
+                                "%.1f  check", s.confidence);
+                        else
+                            ImGui::Text("%.1f", s.confidence);
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%+.0f ppm", (s.rate - 1.0) * 1e6);
+                        ImGui::TableNextColumn();
+                        // Video in frames, audio-only in milliseconds.
+                        const double unit = s.has_video ? 1.0 / fps : 0.001;
+                        double value = s.nudge / unit;
+                        const double small = 1.0, big = s.has_video ? second
+                                                                    : 10.0;
+                        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9);
+                        if (ImGui::InputScalar(
+                                s.has_video ? "frames" : "ms",
+                                ImGuiDataType_Double, &value, &small, &big,
+                                "%.0f") &&
+                            !busy) {
+                            const double delta =
+                                std::round(value) * unit - s.nudge;
+                            if (delta != 0.0) {
+                                pause();
+                                const std::string id = s.id;
+                                edit([&](Project &p) {
+                                    return nudge_source(p, id, delta);
+                                });
+                                stale = true;
+                            }
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::SeparatorText("Switching and replay");
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+                ImGui::SliderInt("reaction offset (frames)", &reaction, 0,
+                                 second);
+                ImGui::SetItemTooltip(
+                    "Live switches are written this much earlier than "
+                    "the key press.");
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+                ImGui::SliderFloat("replay before a cut (s)", &pre_roll,
+                                   0.5f, 5.0f, "%.1f");
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+                ImGui::SliderFloat("replay after a cut (s)", &post_roll,
+                                   0.5f, 5.0f, "%.1f");
+            }
+            ImGui::End();
+        }
+
+        if (show_help) {
+            if (ImGui::Begin("Keys", &show_help,
+                             ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_AlwaysAutoResize |
+                                 ImGuiWindowFlags_NoCollapse))
+                ImGui::TextUnformatted(HELP);
+            ImGui::End();
+        }
+
+        // --- modals -----------------------------------------------------
+        if (busy) {
+            ImGui::OpenPopup("Preparing the preview");
             ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always,
                                     ImVec2(0.5f, 0.5f));
-            if (ImGui::BeginPopupModal("Building proxies", nullptr,
+            if (ImGui::BeginPopupModal("Preparing the preview", nullptr,
                                        ImGuiWindowFlags_AlwaysAutoResize |
                                            ImGuiWindowFlags_NoMove)) {
                 std::string label;
@@ -360,13 +1050,57 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm) {
                 ImGui::EndPopup();
             }
         }
+        if (ask_close) {
+            ImGui::OpenPopup("Unsaved changes");
+            ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always,
+                                    ImVec2(0.5f, 0.5f));
+            if (ImGui::BeginPopupModal("Unsaved changes", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize |
+                                           ImGuiWindowFlags_NoMove)) {
+                ImGui::Text("Save the changes to %s?", name.c_str());
+                if (ImGui::Button("Save")) {
+                    try {
+                        commit_pass(mpv_frame);
+                        save(project, project_path);
+                        dirty = false;
+                        ask_close = false;
+                        window.set_should_close(true);
+                    } catch (const std::exception &e) {
+                        say(e.what(), true);
+                        ask_close = false;
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Discard")) {
+                    dirty = false;
+                    ask_close = false;
+                    window.set_should_close(true);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) {
+                    ask_close = false;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        }
 
         window.render();
-        if (smoke && loaded && !view.get_flag("seeking") &&
-            ++smoke_frames >= 90) {
+        // Unscripted: three seconds of playback. Scripted: until the
+        // script and whatever it set off (a rebuild, a seek) are done.
+        const bool smoke_over =
+            scripted ? script.done() && !busy && !stale && target < 0 &&
+                           !build.result.valid()
+                     : std::chrono::steady_clock::now() - smoke_started >
+                           std::chrono::seconds(3);
+        if (smoke && loaded && smoke_over) {
             write_ppm(smoke_ppm, window.handle());
-            std::printf("smoke: frame=%d of %d paused=%d\n", mpv_frame,
-                        total_frames, paused);
+            std::printf("smoke: frame=%d of %d paused=%d cuts=%zu "
+                        "dirty=%d status=%s\n",
+                        mpv_frame, total_frames, paused,
+                        project.cuts.size(), dirty, status.c_str());
             break;
         }
         window.swap();

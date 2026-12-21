@@ -25,20 +25,26 @@ Out of scope (do not add):
 
 ## Status
 
-Milestones 1 and 2 are done: import, sync, project file, proxies, and a
-window that plays the grid in sync. No editing or export yet.
+Milestones 1 to 3 are done: import, sync, project file, proxies, the
+grid preview, live switching and cut editing with undo. Export is next.
+Import still happens on the command line.
 
 ```sh
 multicam import play.multicam.json rec/take.wav camA/*.MP4 phone=clip.mov
 multicam show play.multicam.json
 multicam proxies play.multicam.json      # optional; the editor does it too
 multicam play.multicam.json              # the editor
-multicam play.multicam.json --smoke out.ppm
+multicam play.multicam.json --smoke out.ppm ["KEYS"]
 ```
 
-`--smoke` keeps the window hidden, builds proxies, plays 90 frames, writes
-the last window frame as a PPM and exits. Use it to look at the UI after a
-change.
+`--smoke` is the UI's self-test: the window stays hidden and the last
+frame drawn is written as a PPM. Without KEYS it plays three seconds.
+With KEYS it runs a script: a number waits that many milliseconds,
+`click@X,Y` clicks, anything else is a key (`space`, `2`, `comma`,
+`shift+period`, `ctrl+s`, `f2`, ...), e.g.
+`"home 300 space 3000 2 2000 1 1500 space 300 ctrl+s 300"`. Then read the
+saved project and the screenshot. This is how every interaction below was
+checked; use it after any change to `app.cpp`.
 
 Modules:
 - `fft.h`: radix-2 FFT. Deliberately not a dependency.
@@ -46,6 +52,7 @@ Modules:
 - `project.{h,cpp}`: the data model, time mapping, coverage, import,
   placement on the timeline, project file.
 - `proxy.{h,cpp}`: proxy cache, the mpv EDL, the stacking graph.
+- `edit.{h,cpp}`: cut-list operations, coverage ranges, undo history.
 - `app.{h,cpp}`: the editor window (uses `ui/`).
 - `main.cpp`: entry point and the shell subcommands.
 
@@ -58,23 +65,30 @@ Modules:
    sources are flagged for a manual fix: a nudge (frames for video, ms for
    audio), or "align this source's current frame to the playhead" when
    sync failed outright or the source has no audio.
-3. **Live switch.** Play the grid and press 1-9 to switch angle. A
-   recording pass replaces the cuts between where playback started and
-   where it stopped; at the stop point the angle that was there before
-   resumes. A configurable reaction offset (default about 0.2 s) moves
-   recorded cuts earlier.
-4. **Tweak**, on the cut track, never on time:
-   - Move a cut: drag it, or nudge it ±1 and ±10 frames
-   - Add a cut: press a number while paused; the angle changes at the
-     playhead
-   - Remove a cut: delete it, and the segment merges into the previous one
-   - Change an angle: select a segment and press a number
-   - Review: jump to the previous or next cut and play from about 2 s
-     before it
-   - Auto-replay: after every nudge, replay from about 2 s before the cut
-     to 1 s after. Pre-roll and post-roll configurable; any play/pause or
-     other edit stops it
-   - Undo/redo for every action
+3. **Live switch.** Play the grid and press 1-9 (or click a tile). The
+   pass starts at the first switch, not where playback started, so
+   playing through without touching anything changes nothing. It is
+   written into the cut list when playback stops, and at the stop point
+   the angle that was there before resumes. A reaction offset (default
+   0.2 s) moves each recorded cut earlier.
+4. **Tweak**, on the cut track, never on time. "The cut" is the one that
+   starts the segment under the playhead:
+   - Add a cut: a number while paused changes the angle from the playhead
+     to the next cut
+   - Change an angle: Shift+number changes the whole segment
+   - Move the cut: drag it on the track, or `,` / `.` for one frame
+     (Shift: ten)
+   - Remove the cut: Delete; the segment joins the previous one
+   - Review: Up/Down jump between cuts, Enter replays the cut from 2 s
+     before to 1 s after and comes back
+   - Auto-replay: every `,` / `.` replays the cut the same way. Edits
+     made during a replay apply to that cut, and any transport key stops
+     it
+   - Undo/redo for every action, including a whole live pass and a whole
+     drag as one step
+   - Reaction offset and the replay times are sliders in "Sync &
+     settings" (F2). They are not saved; add them to the project file
+     only if the defaults turn out wrong in use
 5. **Export.**
 
 ## Data model
@@ -114,15 +128,19 @@ Project file: `<name>.multicam.json`, next to the media.
   name.
 - `cuts` are angle changes at **output frame numbers**, sorted, the first
   at frame 0, each naming a device. Segments are implied. No two
-  neighbouring cuts may name the same angle; every edit normalises.
+  neighbouring cuts name the same angle: every operation in `edit.h`
+  normalises.
 - **Programme**: the master audio's span. The master is the longest
   audio-only source, else the longest source with audio; it is also the
   sync reference.
 - **Coverage**: `coverage(project, device, frame)`. A cut may only go to an
-  angle that has a picture at that frame; dragging a cut clamps to
-  coverage. Where a segment outlives its clip (a phone clip ends, or a
-  later sync nudge moved it) the programme shows black, and the UI marks
-  that stretch.
+  angle that has a picture at that frame; moving a cut stops where its
+  angle's picture does. Where a segment outlives its clip (a phone clip
+  ends, or a later sync nudge moved it) the programme shows black, and
+  the track darkens that stretch.
+- **Nudges** are edits like any other (undoable). Video is nudged in
+  whole frames, audio-only sources in milliseconds. A nudge lays the
+  preview out again; nudging the master audio rebuilds its proxy.
 
 ## Sync
 
@@ -257,6 +275,9 @@ play cut segments by seeking the grid.
 - **Mapping and placement:** offset, rate, nudge; the change to the main
   camera's clock keeps every source's sync; frame-grid snapping; coverage;
   project file round-trip and validation.
+- **Editing:** every operation in `edit.h`: cuts refused without a
+  picture, neighbours merged, moves stopped at neighbours and at the end
+  of coverage, a live pass replacing what it played over, undo/redo.
 - **Preview:** the EDL as text; and clips whose picture encodes the frame
   number (a bar at x = 3N), proxied, rendered through the EDL + stack
   with `mpv --o`, every tile checked on each of 100 output frames. A flat
@@ -269,8 +290,9 @@ play cut segments by seeking the grid.
 
 1. ~~Import, probe, device grouping, sync, project JSON, tests~~ done
 2. ~~Proxies, grid preview (EDL + lavfi-complex), the app window~~ done
-3. Live switching, cut track, tweaking, undo/redo
+3. ~~Live switching, cut track, tweaking, undo/redo~~ done
 4. Export (smart-render main camera, re-encode others, join, master audio)
+5. Import and open from the UI (file dialogs), packaging
 
 ## Shoot-day notes (for the user, not the code)
 
