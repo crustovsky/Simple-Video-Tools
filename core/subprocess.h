@@ -1,8 +1,6 @@
 // Minimal child-process runner for ffmpeg/ffprobe invocations.
 //
-// POSIX implementation (fork/exec + pipes). The Windows port replaces this
-// with CreateProcess + CREATE_NO_WINDOW (a windowed app pops a console per
-// child otherwise; see the Python app's paths.NO_WINDOW).
+// POSIX implementation (fork/exec + pipes).
 
 #pragma once
 

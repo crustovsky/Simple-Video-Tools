@@ -26,7 +26,7 @@ list is only what needs human eyes and hands.
       the export cancels, then the prompt appears.
 - [ ] A VFR file shows the [VFR] indicator and the load warning.
 - [ ] An unsupported-codec file (e.g. VP9/Opus) loads and previews fine
-      (parity with the Python app; only TS-carriable codecs export), and
+      (only TS-carriable codecs export), and
       exporting it fails loudly with a message naming the codec.
 
 ## Playback and keys
@@ -62,8 +62,6 @@ list is only what needs human eyes and hands.
       (status message) outside the valid range; Del deletes, Shift+Del
       cancels; undo/redo across a mixed edit session behaves.
 - [ ] Dirty marker in the title tracks edits and clears on Ctrl+S.
-- [ ] Sidecar cross-check: save here, open in the Python app; save
-      there, open here.
 
 ## Export
 
@@ -106,4 +104,3 @@ list is only what needs human eyes and hands.
 5. Pin `sha256sums` in packaging/PKGBUILD from the public source
    tarball, `makepkg` (clean chroot if devtools available), commit;
    submit the PKGBUILD to the AUR.
-6. Point the Python repo's README here and archive it once parity holds.

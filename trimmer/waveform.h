@@ -8,9 +8,8 @@
 // stale. It's a cache, not user data, so unlike the edit sidecar it fails
 // soft.
 //
-// The cache format is byte-compatible with the Python implementation
-// (magic "SLVTPK01", little-endian header; see CLAUDE.md "Compatibility
-// contract").
+// The cache format (magic "SLVTPK01", little-endian header) is a
+// compatibility contract; see trimmer/CLAUDE.md.
 
 #pragma once
 

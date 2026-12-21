@@ -2,8 +2,8 @@
 //
 // Resolution order: env override, then next to the executable (packaged
 // builds ship ffmpeg/ffprobe alongside the app), then PATH. Call sites
-// never change between dev and packaged runs. No libmpv equivalent is
-// needed here: unlike python-mpv, we link libmpv directly.
+// never change between dev and packaged runs. libmpv is linked directly,
+// so it needs no entry here.
 
 #pragma once
 

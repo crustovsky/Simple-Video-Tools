@@ -1,5 +1,4 @@
 // Edit-state invariants: split/merge/set_in/set_out/delete and the sidecar.
-// Mirrors tests/test_model.py in the Python reference implementation.
 
 #include <cstdlib>
 #include <filesystem>

@@ -14,8 +14,7 @@ namespace waveform {
 
 namespace {
 
-// Header layout (matches the Python app's struct "<8sHIQQ", packed
-// little-endian): magic, u16 pps, u32 bucket count, u64 source size,
+// Header layout (packed little-endian, 30 bytes): magic, u16 pps, u32 bucket count, u64 source size,
 // u64 source mtime_ns.
 constexpr char MAGIC[8] = {'S', 'L', 'V', 'T', 'P', 'K', '0', '1'};
 constexpr size_t HEADER_SIZE = 8 + 2 + 4 + 8 + 8;
@@ -41,8 +40,7 @@ std::optional<SourceStat> stat_source(const std::string &source) {
     struct stat st{};
     if (stat(source.c_str(), &st) != 0)
         return std::nullopt;
-    // st_mtim gives nanoseconds on Linux, matching Python's st_mtime_ns.
-    // (The Windows port needs an equivalent-precision stat.)
+    // st_mtim gives nanoseconds on Linux.
     return SourceStat{static_cast<uint64_t>(st.st_size),
                       static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ull +
                           static_cast<uint64_t>(st.st_mtim.tv_nsec)};

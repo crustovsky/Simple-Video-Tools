@@ -8,8 +8,7 @@
 // after the last, are the discarded regions. Keep/discard is therefore always
 // derived from in/out, never stored.
 //
-// Sidecar format is byte-compatible with the Python implementation (see
-// CLAUDE.md "Compatibility contract").
+// The sidecar format is a compatibility contract (see trimmer/CLAUDE.md).
 
 #pragma once
 
@@ -17,16 +16,10 @@
 #include <string>
 #include <vector>
 
+#include "segment.h"
+
 inline constexpr int SCHEMA_VERSION = 1;
 inline constexpr size_t UNDO_LIMIT = 100;
-
-struct Segment {
-    int in_frame;
-    int out_frame;  // exclusive
-
-    int length() const { return out_frame - in_frame; }
-    bool operator==(const Segment &) const = default;
-};
 
 class Model {
 public:

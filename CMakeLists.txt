@@ -82,21 +82,28 @@ endif()
 
 target_link_libraries(imgui PUBLIC ${GLFW_DEP} OpenGL::GL)
 
-# UI-free logic; shared by the app and tests.
-add_library(trimmer_core STATIC
-  src/cutter.cpp
-  src/model.cpp
-  src/paths.cpp
-  src/subprocess.cpp
-  src/waveform.cpp
+# Shared by every tool: binary lookup, subprocesses, probe, smart render.
+add_library(svt_core STATIC
+  core/cutter.cpp
+  core/paths.cpp
+  core/subprocess.cpp
 )
-target_include_directories(trimmer_core PUBLIC src)
-target_link_libraries(trimmer_core PUBLIC nlohmann_json::nlohmann_json)
+target_include_directories(svt_core PUBLIC core)
+target_link_libraries(svt_core PUBLIC nlohmann_json::nlohmann_json)
+target_compile_options(svt_core PRIVATE -Wall -Wextra)
+
+# The trimmer's UI-free logic; shared by the app and tests.
+add_library(trimmer_core STATIC
+  trimmer/model.cpp
+  trimmer/waveform.cpp
+)
+target_include_directories(trimmer_core PUBLIC trimmer)
+target_link_libraries(trimmer_core PUBLIC svt_core)
 target_compile_options(trimmer_core PRIVATE -Wall -Wextra)
 
 add_executable(trimmer
-  src/main.cpp
-  src/timeline.cpp
+  trimmer/main.cpp
+  trimmer/timeline.cpp
 )
 target_link_libraries(trimmer PRIVATE trimmer_core imgui nfd ${MPV_DEP}
                       ${EPOXY_DEP})
@@ -106,6 +113,19 @@ if(TRIMMER_STATIC_DEPS)
 endif()
 target_compile_definitions(trimmer PRIVATE GLFW_INCLUDE_NONE)
 target_compile_options(trimmer PRIVATE -Wall -Wextra)
+
+# Multicam's UI-free logic (sync, mapping, project file) and its CLI.
+add_library(multicam_core STATIC
+  multicam/project.cpp
+  multicam/sync.cpp
+)
+target_include_directories(multicam_core PUBLIC multicam)
+target_link_libraries(multicam_core PUBLIC svt_core)
+target_compile_options(multicam_core PRIVATE -Wall -Wextra)
+
+add_executable(multicam multicam/main.cpp)
+target_link_libraries(multicam PRIVATE multicam_core)
+target_compile_options(multicam PRIVATE -Wall -Wextra)
 
 include(GNUInstallDirs)
 install(TARGETS trimmer RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -126,6 +146,18 @@ add_executable(trimmer_tests
 target_link_libraries(trimmer_tests PRIVATE trimmer_core Catch2::Catch2WithMain)
 target_compile_options(trimmer_tests PRIVATE -Wall -Wextra)
 add_test(NAME trimmer_tests COMMAND trimmer_tests)
+
+# Multicam: pure logic, plus sync against ffmpeg-generated audio (those
+# cases skip when ffmpeg is missing).
+add_executable(multicam_tests
+  tests/test_multicam_project.cpp
+  tests/test_multicam_sync.cpp
+)
+target_link_libraries(multicam_tests PRIVATE multicam_core
+                      Catch2::Catch2WithMain)
+target_compile_options(multicam_tests PRIVATE -Wall -Wextra)
+add_test(NAME multicam_tests COMMAND multicam_tests)
+set_tests_properties(multicam_tests PROPERTIES TIMEOUT 600)
 
 # End-to-end export check against the real ffmpeg: generated clips go
 # through probe/scan/export and every output frame is compared by hash

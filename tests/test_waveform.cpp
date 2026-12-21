@@ -1,5 +1,4 @@
 // Waveform peak cache: round-trip, staleness, and (if ffmpeg) extraction.
-// Mirrors tests/test_waveform.py in the Python reference implementation.
 
 #include <cstdint>
 #include <filesystem>

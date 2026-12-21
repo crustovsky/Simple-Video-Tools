@@ -1,0 +1,122 @@
+// The multicam project: sources placed on one timeline, and the cut list.
+//
+// Global time runs on the main camera's clock, with 0 at the start of
+// the programme and the main camera's clips sitting on whole output
+// frames. That is what lets the export stream-copy the main camera:
+// copied video can be neither rate-corrected nor shifted by part of a
+// frame, so every other source (the master audio included) is fitted to
+// it instead.
+//
+// Cuts are output frame numbers; sync offsets are seconds.
+
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "sync.h"
+
+namespace multicam {
+
+inline constexpr int SCHEMA_VERSION = 1;
+
+struct Source {
+    std::string id;      // unique within the project
+    std::string device;  // the angle; a device's clips share one tile
+    std::string path;    // absolute in memory, relative in the file
+
+    // From the probe. Source time counts from the file's start_time, as
+    // mpv and ffmpeg's -ss do.
+    bool has_video = false;
+    bool has_audio = false;
+    double duration = 0.0;
+    double start_time = 0.0;
+    int fps_num = 0, fps_den = 1;
+    int width = 0, height = 0;  // as displayed, rotation applied
+
+    // Placement: source_time = (t - offset) * rate + nudge.
+    double offset = 0.0;      // global time of the source's first frame
+    double rate = 1.0;        // source seconds per global second
+    double confidence = 0.0;  // see audiosync::MIN_CONFIDENCE
+    double nudge = 0.0;       // manual correction, seconds
+};
+
+struct Cut {
+    int frame;          // output frame where the angle changes
+    std::string angle;  // device shown from here to the next cut
+    bool operator==(const Cut &) const = default;
+};
+
+struct Project {
+    int fps_num = 25, fps_den = 1;
+    int width = 0, height = 0;
+    std::string main_device;     // sets the output format; stream-copied
+    std::string master_audio;    // source id; its span is the programme
+    std::string sync_reference;  // source id the others were aligned to
+    std::vector<Source> sources;
+    std::vector<Cut> cuts;  // sorted; the first is at frame 0
+
+    double fps() const { return static_cast<double>(fps_num) / fps_den; }
+    const Source *source(const std::string &id) const;
+};
+
+// The one place global time turns into source time and back.
+double source_time(const Source &s, double t);
+double global_time(const Source &s, double source_t);
+
+// Devices that have video, in first-appearance order: the grid's tiles.
+std::vector<std::string> devices(const Project &p);
+
+// Length of the programme: the master audio's span, or without one the
+// span up to the last source's end.
+int programme_frames(const Project &p);
+
+// The clip of `device` that has a picture at `frame`, or null. A cut may
+// only be made to an angle that has one; where a segment outlives its
+// clip the programme shows black.
+const Source *coverage(const Project &p, const std::string &device,
+                       int frame);
+
+// --- import -------------------------------------------------------------
+
+// Probe one file: streams, duration, frame rate, displayed size.
+Source probe_source(const std::string &path);
+
+// Probe and group the files into a project with nothing synced yet.
+// Each input is {device, path}; an empty device is derived: the parent
+// folder's name when the files come from several folders (one folder
+// per camera), otherwise the file's own name. The main device is the
+// video device with the most footage; the master audio is the longest
+// audio-only source, or else the longest source with audio.
+Project import_sources(
+    const std::vector<std::pair<std::string, std::string>> &inputs);
+
+using Progress =
+    std::function<void(int done, int total, const std::string &label)>;
+
+// Align every source to the master audio and place them all on the
+// timeline. Sources that can't be aligned keep confidence 0.
+void sync_sources(Project &p, const Progress &progress = nullptr,
+                  const std::atomic<bool> *cancel = nullptr);
+
+// The pure half of sync_sources: turn alignments against the reference
+// (keyed by source id; the reference itself needs no entry) into
+// offsets and rates on the main camera's clock.
+void place_on_timeline(Project &p,
+                       const std::map<std::string, audiosync::Alignment> &found);
+
+// --- project file -------------------------------------------------------
+
+// `dir` is the project file's folder; source paths are stored relative
+// to it so the project travels with the media.
+std::string to_json(const Project &p, const std::string &dir);
+Project from_json(const std::string &text, const std::string &dir);
+
+void save(const Project &p, const std::string &path);
+Project load(const std::string &path);
+
+}  // namespace multicam

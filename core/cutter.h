@@ -6,7 +6,7 @@
 //
 // The export findings this encodes (frame-count bounding, the MPEG-TS
 // concat: splice, colour/rotation preservation, the open-GOP fallback) are
-// documented in CLAUDE.md "Export pipeline findings"; keep them intact.
+// documented in core/CLAUDE.md "Export pipeline findings"; keep them intact.
 
 #pragma once
 
@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "model.h"
+#include "segment.h"
 
 namespace cutter {
 
