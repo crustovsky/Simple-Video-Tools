@@ -260,8 +260,14 @@ tile the programme exactly. Then, per piece:
   SDR into an HDR programme is refused.
 
 Every part is a video-only MPEG-TS file of an exact frame count
-(`-frames:v`), and they are joined with the `concat:` protocol. Two
-things about that join, both found by the test:
+(`-frames:v`), and they are joined with the `concat:` protocol. Three
+things about that join, all found by testing (the first two are findings
+12 and 13 in `core/CLAUDE.md`, which bit the trimmer as well):
+
+0. **Every part carries the same decode lead** (`uniform_lead_args`, on
+   the cached re-encodes here and inside `render_part` for the copies).
+   Without it a main camera whose B-frame delay differs from libx264's
+   gets two frames on one timestamp at each join.
 
 1. **Short parts vanish without `-dts_delta_threshold`.** Each part's
    timestamps start afresh and ffmpeg chains them by noticing the jump
@@ -269,8 +275,9 @@ things about that join, both found by the test:
    three frames or fewer at 25 fps was laid over its neighbour and the
    output came up frames short. The join sets the threshold to 5 ms,
    which is safe here because every part is constant frame rate and
-   video only. (The trimmer joins parts that carry audio, so it needs a
-   different cure: see `core/CLAUDE.md`.)
+   video only, and it places even a one-frame piece exactly. (The
+   trimmer's parts carry audio, so it stamps alternate parts 100 s apart
+   instead and keeps a small residue.)
 2. **The picture must be put back at zero.** That chaining goes by decode
    time, so the first picture lands a reorder delay (two frames) after
    zero while the audio starts at zero. `-bsf:v setts` shifts the video
@@ -316,10 +323,11 @@ it); a killed export leaves its hidden temp folder behind.
   with `mpv --o`, every tile checked on each of 100 output frames. A flat
   grey level per frame does not survive a CRF 23 proxy; position does.
 - **Export:** `plan_pieces` as pure logic; then the same bar-coded clips
-  (now with keyframes every 10 frames and B-frames, so the main camera
-  mixes copies with re-encoded edges of one to three frames), cut five
-  ways including into a gap, exported to mp4 and again to mkv after
-  moving a cut. Every one of the 100 frames must show the right frame of
+  (now with keyframes every 10 frames, the main camera without B-frames
+  and the others with, so copies meet re-encoded edges of a different
+  reorder delay), cut nine ways including into a gap and into pieces of
+  one and two frames, exported to mp4 and again to mkv after moving a
+  cut. Every one of the 100 frames must show the right frame of
   the right angle or black; presentation times must be exactly one frame
   apart starting at zero with the audio; the decode must be silent; the
   second export must reuse the cache; refused exports must leave nothing.

@@ -160,6 +160,10 @@ private:
         if (format_.vcodec == "hevc")  // keep the result trimmer-friendly
             encode_.insert(encode_.end(), {"-x265-params", "open-gop=0"});
         encode_.push_back("-an");
+        // The same decode lead as the copied parts (core finding 12).
+        const std::vector<std::string> lead =
+            cutter::uniform_lead_args(p_.fps());
+        encode_.insert(encode_.end(), lead.begin(), lead.end());
     }
 
     // A re-encoded part, from the cache or rendered into it. `key` must
@@ -252,7 +256,7 @@ private:
             cutter::render_part(
                 s.path, part, scan.info, path, cancel_,
                 [&](int f) { report(std::min(f, part.frames), label); },
-                false);
+                false, false);
             parts_.push_back(path);
             done_ += part.frames;
             report(0, label);

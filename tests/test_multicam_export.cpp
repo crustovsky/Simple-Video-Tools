@@ -96,20 +96,23 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
         return r.out;
     };
     // Frame N is black with a white bar three pixels wide at x = 3N. A
-    // keyframe every 10 frames and B-frames, like a camera, so the main
-    // camera's segments mix stream copies with re-encoded edges.
+    // keyframe every 10 frames, so the main camera's segments mix stream
+    // copies with re-encoded edges.
     auto coded = [&](const std::string &name, const std::string &size,
-                     int fps, int frames) {
+                     int fps, int frames, int bframes) {
         run({ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
              "color=c=black:s=" + size + ":r=" + std::to_string(fps) +
                  ",geq=lum='if(between(X,3*N,3*N+2),235,16)':cb=128:cr=128",
              "-frames:v", std::to_string(frames), "-c:v", "libx264", "-crf",
              "12", "-g", "10", "-keyint_min", "10", "-sc_threshold", "0",
-             "-bf", "2", "-pix_fmt", "yuv420p", (dir / name).string()});
+             "-bf", std::to_string(bframes), "-pix_fmt", "yuv420p", (dir / name).string()});
     };
-    coded("a.mp4", "320x180", 25, 90);
-    coded("b.mp4", "320x180", 25, 50);
-    coded("c.mp4", "180x320", 30, 60);  // a phone: portrait, 30 fps
+    // The main camera has no B-frames, as many cameras don't: its copied
+    // parts then decode with no lead while the re-encoded ones lead by
+    // two frames, which is what used to mistime every join.
+    coded("a.mp4", "320x180", 25, 90, 0);
+    coded("b.mp4", "320x180", 25, 50, 2);
+    coded("c.mp4", "180x320", 30, 60, 2);  // a phone: portrait, 30 fps
     run({ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
          "sine=f=440:d=4", (dir / "rec.wav").string()});
 
@@ -128,7 +131,10 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
     p.sources[3].offset = 3.2;
     p.sources[4].offset = -0.5;
     REQUIRE(multicam::programme_frames(p) == 100);
-    p.cuts = {{0, "A"}, {13, "C"}, {30, "A"}, {47, "B"}, {86, "A"}};
+    // Includes pieces of two frames and of one, which need the join to
+    // notice a part far shorter than ffmpeg's default threshold.
+    p.cuts = {{0, "A"},  {13, "C"}, {20, "A"}, {22, "C"}, {30, "A"},
+              {47, "B"}, {60, "A"}, {61, "B"}, {86, "A"}};
 
     // What frame n of the output must be: 'A' or 'B' with a source frame,
     // 'C' with a source time in frames, or black (source -1).
@@ -263,7 +269,7 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
     // the change didn't touch come from the cache.
     const std::set<std::string> before = cache();
     REQUIRE(!before.empty());
-    p.cuts[4].frame = 90;
+    p.cuts[8].frame = 90;
     const std::string out2 = (dir / "out2.mkv").string();
     multicam::export_programme(p, dir.string(), out2);
     check_video(p, out2);
