@@ -1,8 +1,9 @@
 // Entry point: window, GL context, mpv render loop, layout, shortcuts.
 //
-// Usage: trimmer [VIDEO] [--smoke]
+// Usage: trimmer [VIDEO] [--smoke [OUT.ppm]]
 //   With no VIDEO an open dialog appears; Ctrl+O opens another file.
-//   --smoke: run ~180 frames unpaused, print what mpv reported, exit 0.
+//   --smoke: run ~180 frames unpaused, print what mpv reported, exit 0;
+//   with OUT.ppm the last frame drawn is written there as well.
 
 #include <algorithm>
 #include <cctype>
@@ -19,25 +20,24 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <epoxy/gl.h>
 #include <GLFW/glfw3.h>
 
 #include <imgui.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_opengl3.h>
 
 #include <mpv/client.h>
-#include <mpv/render_gl.h>
 
 #include <nfd.h>
 
 #include "cutter.h"
-#include "fonts.h"
 #include "model.h"
+#include "mpv_view.h"
 #include "timeline.h"
 #include "waveform.h"
+#include "window.h"
 
 namespace {
 
@@ -53,54 +53,6 @@ void check_mpv(int status, const char *what) {
     }
 }
 
-void *gl_proc(void *, const char *name) {
-    return reinterpret_cast<void *>(glfwGetProcAddress(name));
-}
-
-// Offscreen target mpv renders into; shown via ImGui::Image.
-struct VideoFbo {
-    GLuint fbo = 0, tex = 0;
-    int w = 0, h = 0;
-
-    // Returns true when the attachment was (re)created.
-    bool ensure(int nw, int nh) {
-        if (nw == w && nh == h && fbo)
-            return false;
-        destroy();
-        w = nw;
-        h = nh;
-        glGenTextures(1, &tex);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
-                     GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        // Without clamping, linear filtering at the bottom edge blends in
-        // the top row of the picture (as in ui/mpv_view.cpp).
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glGenFramebuffers(1, &fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                               GL_TEXTURE_2D, tex, 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            die("video framebuffer incomplete");
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        return true;
-    }
-
-    void destroy() {
-        if (fbo)
-            glDeleteFramebuffers(1, &fbo);
-        if (tex)
-            glDeleteTextures(1, &tex);
-        fbo = tex = 0;
-        w = h = 0;
-    }
-};
-
-std::atomic<bool> g_mpv_redraw{true};
-std::atomic<float> g_scale{1.0f};
 
 constexpr const char *VFR_WARNING =
     "Variable frame rate source: cuts may land off the previewed frame "
@@ -144,13 +96,16 @@ LoadResult scan_source(const std::string &src,
 
 }  // namespace
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
     const char *path = nullptr;
     bool smoke = false;
+    std::string smoke_ppm;
     for (int i = 1; i < argc; i++) {
-        if (std::strcmp(argv[i], "--smoke") == 0)
+        if (std::strcmp(argv[i], "--smoke") == 0) {
             smoke = true;
-        else
+            if (i + 1 < argc && std::string_view(argv[i + 1]).ends_with(".ppm"))
+                smoke_ppm = argv[++i];
+        } else
             path = argv[i];
     }
     if (smoke && !path)
@@ -174,55 +129,11 @@ int main(int argc, char **argv) {
                                   // export destination (source dir until
                                   // the first export)
 
-    glfwSetErrorCallback([](int err, const char *desc) {
-        std::fprintf(stderr, "glfw: error %d: %s\n", err, desc);
-    });
-    if (!glfwInit())
-        die("glfwInit failed");
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-    // The desktop icon resolves by app id (installed trimmer.desktop +
-    // hicolor icon); Wayland compositors ignore window-set icons entirely.
-    // The hints exist since GLFW 3.4, so guard for older build machines.
-#ifdef GLFW_WAYLAND_APP_ID
-    glfwWindowHintString(GLFW_WAYLAND_APP_ID, "trimmer");
-#endif
-#ifdef GLFW_X11_CLASS_NAME
-    glfwWindowHintString(GLFW_X11_CLASS_NAME, "trimmer");
-    glfwWindowHintString(GLFW_X11_INSTANCE_NAME, "trimmer");
-#endif
-    GLFWwindow *win = glfwCreateWindow(1280, 800, "trimmer", nullptr,
-                                       nullptr);
-    if (!win)
-        die("glfwCreateWindow failed");
-    // Keeps the toolbar row reachable; below this the layout has no
-    // wrapping and controls would clip off the window edge.
-    glfwSetWindowSizeLimits(win, 640, 480, GLFW_DONT_CARE, GLFW_DONT_CARE);
-    glfwMakeContextCurrent(win);
-    glfwSwapInterval(1);
-
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
+    // The window, the scaling and the video view are the suite's shared
+    // ones (ui/); only what is the trimmer's own lives here.
+    ui::Window window("trimmer", "trimmer", 1280, 800);
+    GLFWwindow *win = window.handle();
     ImGuiIO &io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-    ImGui::StyleColorsDark();
-    ui::load_fonts();
-    float sx = 1.0f, sy = 1.0f;
-    glfwGetWindowContentScale(win, &sx, &sy);
-    g_scale = sx;
-    glfwSetWindowContentScaleCallback(
-        win, [](GLFWwindow *, float nsx, float) { g_scale = nsx; });
-    // UI scaling happens per frame in the loop: on Wayland GLFW already
-    // renders the framebuffer at monitor scale, so scaling fonts/style by
-    // the content scale too would double-apply it (everything 2x on a
-    // scale-2 monitor). Only the part the framebuffer does not cover may
-    // be applied, and that ratio is only known once the surface is up.
-    const ImGuiStyle base_style = ImGui::GetStyle();
-    float applied_scale = 1.0f;
-    ImGui_ImplGlfw_InitForOpenGL(win, true);
-    ImGui_ImplOpenGL3_Init("#version 330");
 
     // On failure (no session dbus / portal) the dialogs and NFD_Quit must
     // be skipped entirely: the portal backend dereferences its connection.
@@ -232,37 +143,12 @@ int main(int argc, char **argv) {
                      "trimmer: NFD_Init: %s (export dialogs unavailable)\n",
                      NFD_GetError());
 
-    mpv_handle *mpv = mpv_create();
-    if (!mpv)
-        die("mpv_create failed");
-    // Without this mpv picks its own VO and opens its own window instead
-    // of rendering through our render context.
-    check_mpv(mpv_set_option_string(mpv, "vo", "libmpv"), "vo");
-    check_mpv(mpv_set_option_string(mpv, "keep-open", "yes"), "keep-open");
+    std::vector<std::pair<std::string, std::string>> mpv_options;
     if (!smoke)
-        check_mpv(mpv_set_option_string(mpv, "pause", "yes"), "pause");
-    mpv_request_log_messages(mpv, "warn");
-    check_mpv(mpv_initialize(mpv), "mpv_initialize");
+        mpv_options.emplace_back("pause", "yes");
+    ui::MpvView view(mpv_options);
+    mpv_handle *mpv = view.mpv();
 
-    mpv_opengl_init_params gl_init{gl_proc, nullptr};
-    mpv_render_param init_params[] = {
-        {MPV_RENDER_PARAM_API_TYPE,
-         const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
-        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init},
-        {MPV_RENDER_PARAM_INVALID, nullptr},
-    };
-    mpv_render_context *rctx = nullptr;
-    check_mpv(mpv_render_context_create(&rctx, mpv, init_params),
-              "mpv_render_context_create");
-    mpv_render_context_set_update_callback(
-        rctx,
-        [](void *) {
-            g_mpv_redraw = true;
-            glfwPostEmptyEvent();
-        },
-        nullptr);
-
-    VideoFbo vfbo;
     Timeline timeline;
     int frames = 0;
     int64_t dw = 0, dh = 0;
@@ -704,8 +590,8 @@ int main(int argc, char **argv) {
         die("usage: trimmer VIDEO [--smoke] (no file dialog available)");
 
     bool mpv_quit = false;  // mpv shut down by itself: no prompts
-    while (!glfwWindowShouldClose(win)) {
-        glfwPollEvents();
+    while (!window.should_close()) {
+        window.begin_frame();
         // Closing with unsaved edits asks first.
         // Work in flight is cancelled so the prompt isn't stuck behind
         // its modal.
@@ -719,17 +605,9 @@ int main(int argc, char **argv) {
             pending_export_target.clear();
             pending_overwrites.clear();
         }
-        for (;;) {
-            mpv_event *ev = mpv_wait_event(mpv, 0);
-            if (ev->event_id == MPV_EVENT_NONE)
-                break;
-            if (ev->event_id == MPV_EVENT_LOG_MESSAGE) {
-                auto *m = static_cast<mpv_event_log_message *>(ev->data);
-                std::fprintf(stderr, "mpv: [%s] %s", m->prefix, m->text);
-            } else if (ev->event_id == MPV_EVENT_SHUTDOWN) {
-                mpv_quit = true;
-                glfwSetWindowShouldClose(win, GLFW_TRUE);
-            }
+        if (!view.pump_events()) {
+            mpv_quit = true;
+            window.set_should_close(true);
         }
         if (peaks_future.valid() &&
             peaks_future.wait_for(std::chrono::seconds(0)) ==
@@ -777,31 +655,7 @@ int main(int argc, char **argv) {
                 set_paused(true);
         }
 
-        // Effective UI scale: content scale over framebuffer scale. On
-        // Wayland the framebuffer is already monitor-scaled (ratio == 1,
-        // nothing to do); on X11 the framebuffer is 1:1 and the content
-        // scale is applied here. Quantized so integer rounding of the
-        // pixel sizes can't jitter it during resizes.
-        int lw = 0, lh = 0, pw = 0, ph = 0;
-        glfwGetWindowSize(win, &lw, &lh);
-        glfwGetFramebufferSize(win, &pw, &ph);
-        const float fb_ratio = lw > 0 ? static_cast<float>(pw) / lw : 1.0f;
-        const float ui_scale =
-            std::round(g_scale / fb_ratio * 20.0f) / 20.0f;
         ImGuiStyle &style = ImGui::GetStyle();
-        if (ui_scale != applied_scale) {
-            // Rescale from the pristine style, not the current one:
-            // repeated in-place ScaleAllSizes calls compound rounding.
-            const float dpi = style.FontScaleDpi;
-            style = base_style;
-            style.ScaleAllSizes(ui_scale);
-            style.FontScaleDpi = dpi;
-            applied_scale = ui_scale;
-        }
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplGlfw_NewFrame();
-        ImGui::NewFrame();
-        style.FontScaleDpi = ui_scale;
 
         // Modals block mouse input on the rest of the window by themselves,
         // but our key handling reads ImGui IO directly, so gate it too.
@@ -954,34 +808,14 @@ int main(int argc, char **argv) {
             ImVec2 sz(vid_area.x, vid_area.x / aspect);
             if (sz.y > vid_area.y)
                 sz = ImVec2(vid_area.y * aspect, vid_area.y);
-            float fb_scale = io.DisplayFramebufferScale.x;
-            // Clamp to 1px: an extreme display aspect can truncate a
-            // dimension to 0, and a 0-size attachment makes the FBO
-            // incomplete, which is a fatal error below.
-            bool resized =
-                vfbo.ensure(std::max(1, static_cast<int>(sz.x * fb_scale)),
-                            std::max(1, static_cast<int>(sz.y * fb_scale)));
-            if (g_mpv_redraw.exchange(false) || resized) {
-                mpv_opengl_fbo fbo{static_cast<int>(vfbo.fbo), vfbo.w, vfbo.h,
-                                   0};
-                // No flip: mpv's normal GL orientation puts the image top
-                // row at V=0 here, which is exactly where ImGui::Image's
-                // default UVs sample the top of the quad. (Verified with a
-                // corner-marked clip; flip_y=1 showed it vertically
-                // mirrored.)
-                int flip_y = 0;
-                mpv_render_param render_params[] = {
-                    {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
-                    {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
-                    {MPV_RENDER_PARAM_INVALID, nullptr},
-                };
-                mpv_render_context_render(rctx, render_params);
-                glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            }
+            const float fb_scale = window.framebuffer_scale();
+            const ImTextureID tex =
+                view.texture(static_cast<int>(sz.x * fb_scale),
+                             static_cast<int>(sz.y * fb_scale));
             ImVec2 cur = ImGui::GetCursorPos();
             ImGui::SetCursorPos(ImVec2(cur.x + (vid_area.x - sz.x) / 2,
                                        cur.y + (vid_area.y - sz.y) / 2));
-            ImGui::Image(static_cast<ImTextureID>(vfbo.tex), sz);
+            ImGui::Image(tex, sz);
         }
 
         ImGui::SetCursorPosY(ImGui::GetWindowHeight() - tl_h -
@@ -1281,14 +1115,10 @@ int main(int argc, char **argv) {
         }
         ImGui::End();
 
-        ImGui::Render();
-        int fbw, fbh;
-        glfwGetFramebufferSize(win, &fbw, &fbh);
-        glViewport(0, 0, fbw, fbh);
-        glClearColor(0.06f, 0.06f, 0.07f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        glfwSwapBuffers(win);
+        window.render();
+        if (smoke && !smoke_ppm.empty() && model && frames + 1 >= 180)
+            window.save_ppm(smoke_ppm);
+        window.swap();
 
         // Hand the requested dialog to the worker; pause playback so mpv
         // doesn't run on behind the system dialog.
@@ -1332,22 +1162,24 @@ int main(int argc, char **argv) {
             "smoke: frames=%d video=%" PRId64 "x%" PRId64
             " duration=%.3f time-pos=%.3f scale=%.2f segments=%zu kfs=%zu "
             "peaks=%zu\n",
-            frames, dw, dh, mpv_duration, time_pos, g_scale.load(),
+            frames, dw, dh, mpv_duration, time_pos, window.content_scale(),
             model ? model->segments.size() : size_t{0}, kfs.size(),
             peaks ? peaks->mins.size() : 0);
     }
 
-    mpv_render_context_free(rctx);
-    mpv_terminate_destroy(mpv);
-    vfbo.destroy();
     if (nfd_ok)
         NFD_Quit();
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
-    glfwDestroyWindow(win);
-    glfwTerminate();
     if (peaks_future.valid())
         peaks_future.wait();
     return 0;
+}
+
+int main(int argc, char **argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception &e) {
+        // The window or mpv would not come up.
+        std::fprintf(stderr, "trimmer: %s\n", e.what());
+        return 1;
+    }
 }

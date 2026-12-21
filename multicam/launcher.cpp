@@ -237,7 +237,7 @@ std::string run_launcher(const std::string &smoke_ppm) {
         ImGui::End();
         window.render();
         if (smoke && ++frames >= 5) {
-            write_ppm(smoke_ppm, window.handle());
+            window.save_ppm(smoke_ppm);
             break;
         }
         window.swap();

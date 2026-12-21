@@ -29,7 +29,5 @@ std::string run_launcher(const std::string &smoke_ppm);
 // would otherwise only reach a terminal nobody is looking at.
 void show_error(const std::string &text);
 
-// Write the window's current frame as a binary PPM.
-void write_ppm(const std::string &path, GLFWwindow *win);
 
 }  // namespace multicam

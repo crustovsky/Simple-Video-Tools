@@ -7,6 +7,8 @@
 #include <thread>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <vector>
 #include <stdexcept>
 
 #include <epoxy/gl.h>
@@ -128,6 +130,20 @@ void Window::render() {
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
+void Window::save_ppm(const std::string &path) const {
+    int w = 0, h = 0;
+    glfwGetFramebufferSize(win_, &w, &h);
+    std::vector<unsigned char> rgba(static_cast<size_t>(w) * h * 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    std::ofstream f(path, std::ios::binary);
+    f << "P6\n" << w << " " << h << "\n255\n";
+    for (int y = h - 1; y >= 0; y--)  // GL rows run bottom to top
+        for (int x = 0; x < w; x++)
+            f.write(reinterpret_cast<const char *>(
+                        &rgba[(static_cast<size_t>(y) * w + x) * 4]),
+                    3);
+}
+
 void Window::swap() {
     // A hidden Wayland surface never gets a frame callback, so a swap
     // would block for good, and with it any child being forked (the
@@ -143,6 +159,10 @@ void Window::swap() {
 
 float Window::framebuffer_scale() const {
     return ImGui::GetIO().DisplayFramebufferScale.x;
+}
+
+float Window::content_scale() const {
+    return g_content_scale;
 }
 
 }  // namespace ui

@@ -179,20 +179,6 @@ std::string pick_export_path(const std::string &dir,
 
 }  // namespace
 
-void write_ppm(const std::string &path, GLFWwindow *win) {
-    int w = 0, h = 0;
-    glfwGetFramebufferSize(win, &w, &h);
-    std::vector<unsigned char> rgba(static_cast<size_t>(w) * h * 4);
-    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-    std::ofstream f(path, std::ios::binary);
-    f << "P6\n" << w << " " << h << "\n255\n";
-    for (int y = h - 1; y >= 0; y--)
-        for (int x = 0; x < w; x++)
-            f.write(reinterpret_cast<const char *>(
-                        &rgba[(static_cast<size_t>(y) * w + x) * 4]),
-                    3);
-}
-
 namespace {
 
 // Smoke runs can drive the UI: a script of key names and waits, e.g.
@@ -1380,7 +1366,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                      : std::chrono::steady_clock::now() - smoke_started >
                            std::chrono::seconds(3);
         if (smoke && loaded && smoke_over) {
-            write_ppm(smoke_ppm, window.handle());
+            window.save_ppm(smoke_ppm);
             std::printf("smoke: frame=%d of %d paused=%d cuts=%zu "
                         "dirty=%d status=%s\n",
                         mpv_frame, total_frames, paused,

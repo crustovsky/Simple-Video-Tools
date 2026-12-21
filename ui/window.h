@@ -33,9 +33,14 @@ public:
     // the finished frame back first.
     void render();
     void swap();
+    // The frame just rendered, as a PPM. Call between render() and
+    // swap(); this is how the tools' scripted runs are checked.
+    void save_ppm(const std::string &path) const;
 
     // Framebuffer pixels per ImGui unit, for sizing render targets.
     float framebuffer_scale() const;
+    // The monitor's scale as the desktop reports it (1.5 at 150%).
+    float content_scale() const;
 
 private:
     GLFWwindow *win_ = nullptr;
