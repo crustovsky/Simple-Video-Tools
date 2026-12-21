@@ -1,6 +1,11 @@
-// Editing the cut list. Every operation leaves it normalised: sorted, the
-// first cut at frame 0, no two neighbours on the same angle. A cut may
-// only be made to an angle that has a picture at that frame.
+// Editing the cut list. Every operation leaves it sorted, with the first
+// cut at frame 0. A cut may only be made to an angle that has a picture
+// at that frame.
+//
+// A cut stays until it is removed: giving a segment the angle of its
+// neighbour leaves two segments on one angle, so the place can still be
+// given another angle later. Only remove_cut and a live pass over it
+// take a cut away. The export joins such neighbours (plan_pieces).
 //
 // Nothing here touches time: cuts move and change angle, the programme
 // never gets shorter or longer. Trimming is the trimmer's job.
@@ -31,7 +36,8 @@ bool set_angle(Project &p, int index, const std::string &device);
 // picture. Returns the frame it ended on.
 int move_cut(Project &p, int index, int frame);
 
-// Remove cut `index` (never the first); its segment joins the previous.
+// Remove cut `index` (never the first); its segment takes the previous
+// one's angle.
 bool remove_cut(Project &p, int index);
 
 // Write a live-switching pass into the cut list: `switches` (in order,

@@ -75,6 +75,7 @@ const char *HELP =
     "Enter            replay the cut\n"
     "Delete           remove the cut; the segment joins the previous one\n"
     "drag a cut       move it on the track\n"
+    "right click      on a segment: use another camera there, or remove its cut\n"
     "\n"
     "Scroll, + / -    zoom the track    \\  fit\n"
     "Ctrl+Z           undo      Ctrl+Shift+Z / Ctrl+Y  redo\n"
@@ -190,7 +191,8 @@ namespace {
 
 // Smoke runs can drive the UI: a script of key names and waits, e.g.
 // "500 2 800 1 space up comma 3000 ctrl+s". A number waits that many
-// milliseconds; "click@X,Y" clicks there (window coordinates); anything
+// milliseconds; "click@X,Y" clicks there and "rclick@X,Y" right-clicks
+// (window coordinates); anything
 // else is a key press, with optional ctrl+ and shift+ in front.
 class Script {
 public:
@@ -210,7 +212,7 @@ public:
         ImGuiIO &io = ImGui::GetIO();
         if (held_) {  // release what the last frame pressed
             if (key_ == ImGuiKey_None)
-                io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+                io.AddMouseButtonEvent(button_, false);
             else
                 io.AddKeyEvent(key_, false);
             io.AddKeyEvent(ImGuiMod_Ctrl, false);
@@ -238,11 +240,14 @@ public:
                 break;
             }
         }
-        if (step.starts_with("click@")) {
+        if (step.starts_with("click@") || step.starts_with("rclick@")) {
+            button_ = step[0] == 'r' ? ImGuiMouseButton_Right
+                                     : ImGuiMouseButton_Left;
+            const size_t at = step.find('@') + 1;
             const size_t comma = step.find(',');
-            io.AddMousePosEvent(std::stof(step.substr(6, comma - 6)),
+            io.AddMousePosEvent(std::stof(step.substr(at, comma - at)),
                                 std::stof(step.substr(comma + 1)));
-            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            io.AddMouseButtonEvent(button_, true);
             key_ = ImGuiKey_None;
         } else {
             key_ = key_named(step);
@@ -277,6 +282,7 @@ private:
     size_t next_ = 0;
     bool held_ = false;
     ImGuiKey key_ = ImGuiKey_None;
+    int button_ = ImGuiMouseButton_Left;
     std::chrono::steady_clock::time_point wake_{};
 };
 
@@ -368,6 +374,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
 
     double view0 = 0.0, view1 = total_frames;  // frames the track shows
     int drag_cut = -1;
+    int menu_cut = -1;  // the segment the right-click menu is for
     bool drag_recorded = false;
 
     bool show_help = false, show_sync = false, ask_close = false;
@@ -811,22 +818,82 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         ImVec2 avail = ImGui::GetContentRegionAvail();
         const ImVec2 area(avail.x, avail.y - bottom);
 
-        // --- the grid ---------------------------------------------------
-        if (area.x > 16 && area.y > 16) {
-            const float aspect =
-                static_cast<float>(grid.cols * grid.tile_w) /
-                static_cast<float>(grid.rows * grid.tile_h);
-            ImVec2 size(area.x, area.x / aspect);
-            if (size.y > area.y)
-                size = ImVec2(area.y * aspect, area.y);
-            const ImVec2 cur = ImGui::GetCursorPos();
-            ImGui::SetCursorPos(ImVec2(cur.x + (area.x - size.x) / 2,
-                                       cur.y + (area.y - size.y) / 2));
-            const ImVec2 origin = ImGui::GetCursorScreenPos();
+        // One picture from mpv feeds both halves: the programme on the
+        // left is the tile on air, cropped out of the grid on the right,
+        // so it changes on the very frame the cut does. It is rendered
+        // for whichever half shows a tile larger, but no larger than the
+        // preview copies are.
+        const float gap = style.ItemSpacing.x;
+        const ImVec2 half((area.x - gap) / 2, area.y);
+        auto fit = [](ImVec2 box, float aspect) {
+            ImVec2 size(box.x, box.x / aspect);
+            if (size.y > box.y)
+                size = ImVec2(box.y * aspect, box.y);
+            return size;
+        };
+        const float tile_aspect = static_cast<float>(grid.tile_w) /
+                                  static_cast<float>(grid.tile_h);
+        const ImVec2 prog_size = fit(half, tile_aspect);
+        const ImVec2 grid_size =
+            fit(half, tile_aspect * grid.cols / grid.rows);
+        const ImVec2 area_pos = ImGui::GetCursorPos();
+        ImTextureID tex = 0;
+        if (half.x > 16 && half.y > 16) {
             const float fb = window.framebuffer_scale();
-            ImTextureID tex =
-                view.texture(static_cast<int>(size.x * fb),
-                             static_cast<int>(size.y * fb));
+            const float want =
+                std::max(prog_size.x, grid_size.x / grid.cols) * fb;
+            const int tw = std::clamp(static_cast<int>(want), 1, grid.tile_w);
+            const int th = std::max(
+                1, static_cast<int>(std::lround(tw / tile_aspect)));
+            tex = view.texture(tw * grid.cols, th * grid.rows);
+        }
+
+        // --- the programme: the camera on air, alone --------------------
+        if (half.x > 16 && half.y > 16) {
+            const std::string &device =
+                shown->cuts[cut_at(*shown, frame)].angle;
+            size_t at = 0;
+            while (at < grid.devices.size() && grid.devices[at] != device)
+                at++;
+            const ImVec2 size = prog_size;
+            ImGui::SetCursorPos(
+                ImVec2(area_pos.x + (half.x - size.x) / 2,
+                       area_pos.y + (half.y - size.y) / 2));
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            if (loaded && at < grid.devices.size()) {
+                const float u = 1.0f / grid.cols, v = 1.0f / grid.rows;
+                const float u0 = u * (at % grid.cols), v0 = v * (at / grid.cols);
+                ImGui::Image(tex, size, ImVec2(u0, v0),
+                             ImVec2(u0 + u, v0 + v));
+            } else {
+                ImGui::Dummy(size);
+            }
+            std::string label = "Output:  ";
+            label += at < grid.devices.size()
+                         ? std::to_string(at + 1) + "  " + device
+                         : device;
+            if (!coverage(project, device, frame))
+                label += "  (no picture)";
+            ImDrawList *draw = ImGui::GetWindowDrawList();
+            const ImVec2 text = ImGui::CalcTextSize(label.c_str());
+            const ImVec2 pad = style.FramePadding;
+            const ImVec2 la(origin.x + 8, origin.y + 8);
+            const ImVec2 lb(la.x + text.x + pad.x * 2 + 3,
+                            la.y + text.y + pad.y * 2);
+            draw->AddRectFilled(la, lb, IM_COL32(0, 0, 0, 170), 3.0f);
+            draw->AddRectFilled(la, ImVec2(la.x + 3, lb.y), angle_colour(at));
+            draw->AddText(ImVec2(la.x + pad.x + 3, la.y + pad.y),
+                          IM_COL32(235, 235, 235, 255), label.c_str());
+        }
+
+        // --- the grid ---------------------------------------------------
+        if (half.x > 16 && half.y > 16) {
+            const ImVec2 size = grid_size;
+            const ImVec2 cur = area_pos;
+            ImGui::SetCursorPos(
+                ImVec2(cur.x + half.x + gap + (half.x - size.x) / 2,
+                       cur.y + (half.y - size.y) / 2));
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
             if (loaded)
                 ImGui::Image(tex, size);
             else
@@ -962,6 +1029,51 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             }
             if (!held)
                 drag_cut = -1;
+
+            // Right click on a segment: swap its camera, or drop its cut.
+            if (loaded && hovered && io.MousePos.y >= bar_top &&
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                pause();
+                menu_cut = cut_at(project, std::clamp(frame_at(io.MousePos.x),
+                                                      0, total_frames - 1));
+                ImGui::OpenPopup("segment");
+            }
+            if (ImGui::BeginPopup("segment")) {
+                if (menu_cut < 0 ||
+                    menu_cut >= static_cast<int>(project.cuts.size())) {
+                    ImGui::CloseCurrentPopup();
+                } else {
+                    const int start = project.cuts[menu_cut].frame;
+                    const std::string on_air = project.cuts[menu_cut].angle;
+                    ImGui::TextDisabled("Use here:");
+                    for (size_t i = 0; i < grid.devices.size(); i++) {
+                        const std::string device = grid.devices[i];
+                        const bool has = coverage(project, device, start);
+                        const std::string item =
+                            std::to_string(i + 1) + "  " + device +
+                            (has ? "" : "  (no picture)");
+                        if (ImGui::MenuItem(item.c_str(), nullptr,
+                                            device == on_air,
+                                            has && device != on_air)) {
+                            const int index = menu_cut;
+                            if (edit([&](Project &p) {
+                                    return set_angle(p, index, device);
+                                }))
+                                say("Segment changed to " + device + ".");
+                        }
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Remove this cut", "Delete", false,
+                                        menu_cut > 0)) {
+                        const int index = menu_cut;
+                        if (edit([&](Project &p) {
+                                return remove_cut(p, index);
+                            }))
+                            say("Cut removed.");
+                    }
+                }
+                ImGui::EndPopup();
+            }
 
             ImDrawList *draw = ImGui::GetWindowDrawList();
             const int active = cut_at(*shown, frame);

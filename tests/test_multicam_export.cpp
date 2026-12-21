@@ -68,6 +68,10 @@ TEST_CASE("pieces follow the cuts and split where clips begin and end") {
         at = piece.last;
     }
     CHECK(at == multicam::programme_frames(p));
+
+    // A cut between two segments on one angle does not split a piece.
+    p.cuts = {{0, "A"}, {100, "B"}, {300, "A"}, {350, "A"}, {400, "A"}};
+    CHECK(multicam::plan_pieces(p) == pieces);
 }
 
 TEST_CASE("export shows the right frame of the right angle throughout") {

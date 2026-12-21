@@ -102,12 +102,15 @@ takes seconds: `ffmpeg -i in.ts -c copy out.mkv`.
 2. They are lined up by their sound, to within a millisecond, including
    the slow drift between two devices' clocks over a long take. The
    longest audio-only recording becomes the programme's sound.
-3. Play. Every camera runs in a grid, in sync. Press `1` to `9` (or
+3. Play. Every camera runs in a grid on the right, in sync. Press `1` to `9` (or
    click a picture) to switch, like a vision mixer. The switches are
    written to the cut track when you stop.
-4. Tidy up: move a cut by a frame with `,` and `.`, and it replays so
+4. The left half of the window is the output: only the chosen camera,
+   cutting where your cuts are, as the export will show it. The right
+   half is every camera.
+5. Tidy up: move a cut by a frame with `,` and `.`, and it replays so
    you can judge it. Change an angle, delete a cut, undo.
-5. **Export** (`Ctrl+E`). The main camera's footage is copied where it
+6. **Export** (`Ctrl+E`). The main camera's footage is copied where it
    can be, the other cameras are re-encoded to match it, and the result
    is one file the length of the event.
 
@@ -129,6 +132,7 @@ by frames against the others.
 | , / . | move the cut one frame earlier / later (Shift: ten), then replay |
 | Enter | replay the cut |
 | Delete | remove the cut |
+| Right click on the track | use another camera for that segment, or remove its cut |
 | Left / Right, Home / End | one frame (Shift: one second), start / end |
 | Scroll, + / -, `\` | zoom the track, fit |
 | Ctrl+Z / Ctrl+Shift+Z | undo / redo |

@@ -49,8 +49,8 @@ TEST_CASE("cut_to changes the angle from the playhead to the next cut") {
     CHECK(p.cuts == Cuts{{0, "A"}, {300, "B"}, {400, "A"}});
 
     SECTION("on an existing cut it changes that cut") {
-        CHECK(multicam::cut_to(p, 300, "A"));  // back to A: nothing left
-        CHECK(p.cuts == Cuts{{0, "A"}});
+        CHECK(multicam::cut_to(p, 300, "A"));  // back to A: the cuts stay
+        CHECK(p.cuts == Cuts{{0, "A"}, {300, "A"}, {400, "A"}});
     }
     SECTION("the angle already showing is not a cut") {
         CHECK_FALSE(multicam::cut_to(p, 350, "B"));
@@ -62,20 +62,23 @@ TEST_CASE("cut_to changes the angle from the playhead to the next cut") {
         CHECK_FALSE(multicam::cut_to(p, 1000, "A"));  // past the end
         CHECK(p.cuts.size() == 3);
     }
-    SECTION("a cut back to the following angle swallows the next cut") {
+    SECTION("a cut back to the following angle keeps the next cut") {
         CHECK(multicam::cut_to(p, 350, "A"));
-        CHECK(p.cuts == Cuts{{0, "A"}, {300, "B"}, {350, "A"}});
+        CHECK(p.cuts == Cuts{{0, "A"}, {300, "B"}, {350, "A"}, {400, "A"}});
     }
 }
 
-TEST_CASE("set_angle changes a whole segment and merges equal neighbours") {
+TEST_CASE("set_angle changes a whole segment and keeps its cuts") {
     Project p = sample();
     p.cuts = {{0, "A"}, {300, "B"}, {520, "C"}, {580, "A"}};
     CHECK_FALSE(multicam::set_angle(p, 1, "C"));  // no C picture at 300
     CHECK(multicam::set_angle(p, 2, "B"));
-    CHECK(p.cuts == Cuts{{0, "A"}, {300, "B"}, {580, "A"}});
+    CHECK(p.cuts == Cuts{{0, "A"}, {300, "B"}, {520, "B"}, {580, "A"}});
     CHECK(multicam::set_angle(p, 1, "A"));
-    CHECK(p.cuts == Cuts{{0, "A"}});
+    CHECK(p.cuts == Cuts{{0, "A"}, {300, "A"}, {520, "B"}, {580, "A"}});
+    // The place is still there to be given another angle.
+    CHECK(multicam::set_angle(p, 1, "B"));
+    CHECK(p.cuts == Cuts{{0, "A"}, {300, "B"}, {520, "B"}, {580, "A"}});
 }
 
 TEST_CASE("move_cut stops at its neighbours and at the end of coverage") {
@@ -90,11 +93,13 @@ TEST_CASE("move_cut stops at its neighbours and at the end of coverage") {
     CHECK(p.cuts == Cuts{{0, "A"}, {250, "B"}, {999, "A"}});
 }
 
-TEST_CASE("remove_cut merges into the previous segment") {
+TEST_CASE("remove_cut gives the segment to the previous one") {
     Project p = sample();
     p.cuts = {{0, "A"}, {300, "B"}, {400, "A"}};
     CHECK_FALSE(multicam::remove_cut(p, 0));
-    CHECK(multicam::remove_cut(p, 1));  // A, then A again: one segment
+    CHECK(multicam::remove_cut(p, 1));  // A, then A again: that cut stays
+    CHECK(p.cuts == Cuts{{0, "A"}, {400, "A"}});
+    CHECK(multicam::remove_cut(p, 1));
     CHECK(p.cuts == Cuts{{0, "A"}});
 }
 

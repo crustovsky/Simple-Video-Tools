@@ -9,14 +9,6 @@ namespace {
 
 constexpr size_t UNDO_LIMIT = 200;
 
-void normalise(Project &p) {
-    std::vector<Cut> out;
-    for (Cut &c : p.cuts)
-        if (out.empty() || out.back().angle != c.angle)
-            out.push_back(std::move(c));
-    p.cuts = std::move(out);
-}
-
 }  // namespace
 
 bool cut_to(Project &p, int frame, const std::string &device) {
@@ -30,7 +22,6 @@ bool cut_to(Project &p, int frame, const std::string &device) {
         p.cuts[at].angle = device;
     else
         p.cuts.insert(p.cuts.begin() + at + 1, {frame, device});
-    normalise(p);
     return true;
 }
 
@@ -40,7 +31,6 @@ bool set_angle(Project &p, int index, const std::string &device) {
         !coverage(p, device, p.cuts[index].frame))
         return false;
     p.cuts[index].angle = device;
-    normalise(p);
     return true;
 }
 
@@ -65,7 +55,6 @@ bool remove_cut(Project &p, int index) {
     if (index <= 0 || index >= static_cast<int>(p.cuts.size()))
         return false;
     p.cuts.erase(p.cuts.begin() + index);
-    normalise(p);
     return true;
 }
 
@@ -80,7 +69,9 @@ void record_pass(Project &p, const std::vector<Cut> &switches, int stop) {
         if (c.frame < start)
             out.push_back(c);
     out.insert(out.end(), switches.begin(), switches.end());
-    if (stop < programme_frames(p))
+    // The cut back is the pass's own, so it is only made where the
+    // angle really changes. Cuts the user placed are never dropped.
+    if (stop < programme_frames(p) && resume != switches.back().angle)
         out.push_back({stop, resume});
     for (const Cut &c : p.cuts)
         if (c.frame > stop)
@@ -88,7 +79,6 @@ void record_pass(Project &p, const std::vector<Cut> &switches, int stop) {
     if (out.front().frame != 0)  // a pass that began on frame 0
         out.front().frame = 0;
     p.cuts = std::move(out);
-    normalise(p);
 }
 
 std::vector<std::pair<int, int>> covered_ranges(const Project &p,

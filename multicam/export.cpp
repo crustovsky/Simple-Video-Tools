@@ -366,10 +366,15 @@ std::vector<Piece> plan_pieces(const Project &p) {
     const double fps = p.fps();
     const int end = programme_frames(p);
     std::vector<Piece> out;
-    for (size_t c = 0; c < p.cuts.size(); c++) {
+    for (size_t c = 0, next = 0; c < p.cuts.size(); c = next) {
         const std::string &device = p.cuts[c].angle;
+        // A cut between two segments on one angle changes nothing in the
+        // picture: run through it, so a copy is not broken up there.
+        next = c + 1;
+        while (next < p.cuts.size() && p.cuts[next].angle == device)
+            next++;
         const int stop =
-            std::min(end, c + 1 < p.cuts.size() ? p.cuts[c + 1].frame : end);
+            std::min(end, next < p.cuts.size() ? p.cuts[next].frame : end);
         const auto ranges = covered_ranges(p, device);
         int f = p.cuts[c].frame;
         while (f < stop) {
