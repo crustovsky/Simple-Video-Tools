@@ -78,8 +78,9 @@ every test green when it does.
   built with the network unshared. The AUR clone lives in
   `../aur-simple-lossless-video-trimmer`; the maintainer pushes it (the key
   has a passphrase).
-- `.github/workflows/ci.yml` builds and tests on ubuntu-24.04 (ffmpeg 6.1)
-  and in an Arch container (current ffmpeg).
+- `.github/workflows/ci.yml` builds and tests in an Arch container
+  (current ffmpeg). There is no CI on an older toolchain: the first place
+  Ubuntu's compiler sees the code is `release.yml`.
 - `release.yml` (v* tags, or workflow_dispatch for an artifact only) ships
   a static tarball: `packaging/build-static-deps.sh` builds pinned static
   glfw/epoxy/ffmpeg libs/libass/libplacebo/libmpv,
