@@ -1,20 +1,53 @@
-name: ci
+name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# It builds and tests what it checks out, and writes nothing back.
+permissions:
+  contents: read
 
 jobs:
   # What AUR users actually build against: current ffmpeg, mpv, glfw, gcc
   # and cmake. An ffmpeg release changing its behaviour shows up here.
-  arch:
-    runs-on: ubuntu-24.04
+  # ffmpeg and mpv are also run by the tests, which cut real clips and
+  # check every frame.
+  build-test:
+    runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel cmake ninja git
+      - name: Install toolchain and dependencies
+        run: pacman -Syu --noconfirm --needed base-devel cmake ninja git
           glfw mpv libepoxy libglvnd dbus ffmpeg
       - uses: actions/checkout@v4
-      - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure
+
+  # The pacman package, built by the PKGBUILD from this checkout (so it
+  # works without a tag), check() included.
+  packages:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed base-devel cmake ninja git
+          glfw mpv libepoxy libglvnd dbus ffmpeg xdg-desktop-portal
+          hicolor-icon-theme
+      - uses: actions/checkout@v4
+      # makepkg refuses to run as root.
+      - name: Build package
+        run: |
+          useradd -m builder
+          chown -R builder .
+          su builder -c "git config --global safe.directory '*' && tools/mkpkg.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: packaging/aur/*.pkg.tar.zst

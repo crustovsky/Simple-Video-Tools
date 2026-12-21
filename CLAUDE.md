@@ -69,38 +69,62 @@ every test green when it does.
   relative paths, written via temp file + rename.
 - **Verify content, not counts.** Exports have shipped with exactly the
   right number of frames and the wrong frames. Tests compare pictures.
-- GPL-3.0-or-later.
+- The source is MIT. The static release tarball, which links GPL builds
+  of libmpv and ffmpeg, goes out under GPL-3.0-or-later with a notice
+  (`packaging/TARBALL-NOTICE.txt`, `packaging/GPL-3.0.txt`).
 
 ## Packaging and releases
 
-- `packaging/PKGBUILD` is the Arch package: dynamic linking against system
-  ffmpeg/libmpv, FetchContent deps listed in `source=()` with checksums,
-  built with the network unshared. Its first checksum reads
-  `PIN_AFTER_TAG` between releases, so an unpinned recipe fails loudly.
-  The AUR clone lives in
-  `../aur-simple-lossless-video-trimmer`; the maintainer pushes it (the key
-  has a passphrase).
-- `.github/workflows/ci.yml` builds and tests in an Arch container
-  (current ffmpeg). There is no CI on an older toolchain: the first place
-  Ubuntu's compiler sees the code is `release.yml`.
-- `release.yml` (v* tags, or workflow_dispatch for an artifact only) ships
-  a static tarball: `packaging/build-static-deps.sh` builds pinned static
-  glfw/epoxy/ffmpeg libs/libass/libplacebo/libmpv,
-  `-DTRIMMER_STATIC_DEPS=ON` links them, and checksummed BtbN static
-  ffmpeg/ffprobe sit next to the binary.
-- Per release: bump the version in CMakeLists.txt, tag, wait for
-  release.yml, pin the tag tarball's sha256 in the PKGBUILD, `makepkg -f` +
-  namcap in a scratch dir, copy the PKGBUILD to the AUR clone,
-  `makepkg --printsrcinfo > .SRCINFO`, commit there.
-- One package, both tools: `cmake --install` and the PKGBUILD ship
-  `trimmer` and `multicam`, each with its `.desktop` entry and icons.
-  The AUR package keeps the name `simple-lossless-video-trimmer`. The
-  static release tarball still carries the trimmer only.
+Set up the same way as superfar and C64UV; the rulesets, `protect.sh` and
+`release.sh` are shared with them, so change all of them together.
+
+- `packaging/aur/PKGBUILD` is the Arch package (AUR name
+  `simple-lossless-video-trimmer`): both tools, each with its `.desktop`
+  entry and icons, dynamic linking against system ffmpeg/libmpv,
+  FetchContent deps listed in `source=()` with checksums, built with the
+  network unshared. `tools/mkpkg.sh` builds it from the checkout. The
+  AUR clone lives in `../aur-simple-lossless-video-trimmer`; the
+  maintainer pushes it (the key has a passphrase). See
+  `packaging/aur/README.md`.
+- `.github/workflows/ci.yml`, on every pull request and on main, in Arch
+  containers (current ffmpeg): `build-test` (build + ctest) and
+  `packages` (the PKGBUILD through `tools/mkpkg.sh`, check() included).
+  There is no CI on an older toolchain: the first place Ubuntu's compiler
+  sees the code is `release.yml`, whose static build can be run on any
+  branch with workflow_dispatch.
+- `release.yml` (v* tags): refuses a tag that is not on main or that
+  disagrees with CMakeLists.txt, then attaches to the GitHub release
+  - the static tarball `simple-video-tools-X.Y.Z-linux-x86_64.tar.gz`:
+    `packaging/build-static-deps.sh` builds pinned static
+    glfw/epoxy/ffmpeg libs/libass/libplacebo/libmpv,
+    `-DTRIMMER_STATIC_DEPS=ON` links both tools against them, and
+    checksummed BtbN static ffmpeg/ffprobe sit next to the binaries;
+  - the pacman package;
+  - `SHA256SUMS` over both (`tools/checksums.sh`).
+- The rules on GitHub are files in `.github/rulesets/`, applied by
+  `tools/protect.sh`: main takes only pull requests whose `build-test`
+  and `packages` checks pass and can't be deleted or force-pushed; `v*`
+  tags can't be moved or deleted. Merged branches are deleted.
+
+A release is three steps, because main only takes pull requests:
+
+1. `tools/release.sh X.Y.Z` opens the pull request that bumps the version
+   in CMakeLists.txt (the one source) and the PKGBUILD.
+2. `tools/release.sh --tag X.Y.Z`, after the merge, tags main (only a
+   commit CI has passed). release.yml builds and attaches the files.
+3. `tools/release.sh --checksum X.Y.Z` opens the pull request with the
+   tag tarball's checksum in the PKGBUILD, which is then copied to the
+   AUR.
+
+Never tag by hand and never move a tag.
+
 - The repo was renamed to Simple-Video-Tools after v0.2.1. GitHub names
   a tag tarball's top folder after the repo's current name, so the same
   tag now downloads with a different folder and a different sha256: the
-  AUR recipe published for 0.2.1 fails its checksum until the next
-  release (or a pkgrel bump with the new sum and folder) replaces it.
+  AUR recipe published for 0.2.1 fails its checksum until 0.3.0 replaces
+  it.
+- `tools/screenshots.sh` re-renders the multicam screenshots in the
+  README from a generated shoot.
 - No Windows or macOS port. A partial Windows port of the subprocess/paths
   layer is parked on the `windows-port` branch, well behind main.
 
