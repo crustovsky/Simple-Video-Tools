@@ -115,6 +115,10 @@ gen h264_open.mp4 $X264 -x264-params open-gop=1
 gen hevc.mp4 $X265 -x265-params log-level=error:open-gop=0
 gen hevc_open.mkv $X265 -x265-params log-level=error:open-gop=1
 gen mpeg2.mkv -c:v mpeg2video -q:v 4 -g 15 -c:a mp2
+# Cameras reorder less than the libx264 the edges are re-encoded with:
+# no B-frames at all, or one. The parts must still line up in time.
+gen h264_nob.mp4 -c:v libx264 -preset veryfast -bf 0 -g 30 -pix_fmt yuv420p
+gen h264_b1.mp4 -c:v libx264 -preset veryfast -bf 1 -g 30 -pix_fmt yuv420p
 # Matroska doesn't seek by PTS: with B-frames a plain copy seek starts a
 # GOP early (the verified seek in cutter.cpp exists for these).
 "$FFMPEG" -v error -y -i h264.mp4 -c copy h264_mkv.mkv
@@ -137,6 +141,19 @@ run h264_mkv h264_mkv.mkv yes 0
 run hevc_mkv hevc_mkv.mkv yes 0
 run h264_mov h264_mov.mov yes 0
 run h264_subs h264_subs.mkv yes 0
+run h264_nob h264_nob.mp4 yes 0
+run h264_b1 h264_b1.mp4 yes 0
+
+# In and out points a frame or two off a keyframe: every frame placed
+# and timed exactly all the same. (Whole segments of a few frames are
+# not in here: merged, one can start a fraction of a frame late. See
+# "Not done" in CLAUDE.md.)
+for src in h264.mp4 h264_nob.mp4 hevc.mp4; do
+    echo "== short edges ($src)"
+    info=$("$BIN" $src out_short 58:152 209:241 299:331) ||
+        { echo "  FAIL: short edges on $src"; fails=$((fails + 1)); }
+    echo "$info" | sed 's/^/  /'
+done
 
 case $("$BIN" h264_subs.mkv out_subs_info $SEG1) in
 *"dropped=[1 subtitle]"*) ;;
