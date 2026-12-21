@@ -20,4 +20,4 @@ for s in 16 32 48 64 128 256; do
 done
 ```
 
-Not installed yet: multicam has no install rule or desktop entry.
+Installed by `cmake --install` along with the SVG (hicolor `scalable`).

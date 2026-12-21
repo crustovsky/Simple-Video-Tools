@@ -75,7 +75,9 @@ every test green when it does.
 
 - `packaging/PKGBUILD` is the Arch package: dynamic linking against system
   ffmpeg/libmpv, FetchContent deps listed in `source=()` with checksums,
-  built with the network unshared. The AUR clone lives in
+  built with the network unshared. Its first checksum reads
+  `PIN_AFTER_TAG` between releases, so an unpinned recipe fails loudly.
+  The AUR clone lives in
   `../aur-simple-lossless-video-trimmer`; the maintainer pushes it (the key
   has a passphrase).
 - `.github/workflows/ci.yml` builds and tests in an Arch container
@@ -90,10 +92,15 @@ every test green when it does.
   release.yml, pin the tag tarball's sha256 in the PKGBUILD, `makepkg -f` +
   namcap in a scratch dir, copy the PKGBUILD to the AUR clone,
   `makepkg --printsrcinfo > .SRCINFO`, commit there.
-- Packaging still ships the trimmer only (binary, `.desktop`, icons).
-  multicam is complete enough to ship but has no install rule, desktop
-  entry or icon; adding them changes the package, so it is the
-  maintainer's call.
+- One package, both tools: `cmake --install` and the PKGBUILD ship
+  `trimmer` and `multicam`, each with its `.desktop` entry and icons.
+  The AUR package keeps the name `simple-lossless-video-trimmer`. The
+  static release tarball still carries the trimmer only.
+- The repo was renamed to Simple-Video-Tools after v0.2.1. GitHub names
+  a tag tarball's top folder after the repo's current name, so the same
+  tag now downloads with a different folder and a different sha256: the
+  AUR recipe published for 0.2.1 fails its checksum until the next
+  release (or a pkgrel bump with the new sum and folder) replaces it.
 - No Windows or macOS port. A partial Windows port of the subprocess/paths
   layer is parked on the `windows-port` branch, well behind main.
 

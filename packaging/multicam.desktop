@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Simple Multicam Editor
+Comment=Sync several recordings of one event by their sound, switch between cameras, export one edit
+Exec=multicam %f
+Icon=multicam
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupWMClass=multicam

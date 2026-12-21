@@ -6,8 +6,7 @@ A small suite of native Linux video tools. Each does one job well.
   cut it on a single-track timeline, export losslessly where possible.
 - **Simple Multicam Editor** (`multicam`): sync several recordings of
   one event by their audio, switch between angles live while it plays,
-  tidy the cuts, export one full-length edit from the originals. Built
-  from source for now; not yet in the package.
+  tidy the cuts, export one full-length edit from the originals.
 
 ![The trimmer with a 43-minute recording loaded: video preview, toolbar, and a timeline with four kept segments over the waveform](docs/screenshot.png)
 
@@ -60,11 +59,12 @@ instead of stream-copying the middle.
 ## Install
 
 ```sh
-cmake --install build          # binary, .desktop, hicolor icons
+cmake --install build          # both tools, .desktop entries, icons
 ```
 
-`packaging/PKGBUILD` builds an Arch package (dynamic, tiny). Releases
-carry a self-contained `linux-x86_64` tarball: `trimmer` with
+`packaging/PKGBUILD` builds an Arch package with both tools (dynamic,
+tiny). Releases carry a self-contained `linux-x86_64` tarball, for now
+of the trimmer alone: `trimmer` with
 glfw/epoxy/libmpv (and its ffmpeg/libass/libplacebo closure) linked
 statically, plus static `ffmpeg`/`ffprobe` executables next to it,
 found via the next-to-exe lookup. Remaining runtime deps are

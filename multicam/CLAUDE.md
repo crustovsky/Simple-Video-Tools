@@ -27,9 +27,9 @@ Out of scope (do not add):
 
 Milestones 1 to 4 are done: import, sync, project file, proxies, the
 grid preview, live switching, cut editing with undo, and export. The
-whole loop works, from the start window or the command line. Not
-packaged: `multicam` is built but not installed, and has no desktop
-entry or icon yet.
+whole loop works, from the start window or the command line, and it
+installs alongside the trimmer (binary, `packaging/multicam.desktop`,
+icons).
 
 ```sh
 multicam                                 # start window: new or open
@@ -350,9 +350,8 @@ it); a killed export leaves its hidden temp folder behind.
 3. ~~Live switching, cut track, tweaking, undo/redo~~ done
 4. ~~Export (smart-render main camera, re-encode others, join, master
    audio)~~ done
-5. ~~New and open from the UI~~ done. Packaging (install, desktop entry,
-   icon, AUR) is open: it changes what the trimmer's package ships, so
-   it waits for a decision.
+5. ~~New and open from the UI, packaging~~ done. The static release
+   tarball does not carry multicam yet.
 
 ## Shoot-day notes (for the user, not the code)
 
