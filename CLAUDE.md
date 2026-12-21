@@ -125,8 +125,13 @@ Never tag by hand and never move a tag.
   it.
 - `tools/screenshots.sh` re-renders the multicam screenshots in the
   README from a generated shoot.
-- No Windows or macOS port. A partial Windows port of the subprocess/paths
-  layer is parked on the `windows-port` branch, well behind main.
+- Linux only today. A Windows build is planned (the tools are to be
+  handed to a school whose PCs run Windows) and will be done fresh: the
+  old partial `windows-port` branch was deleted as stale (its last
+  commit was 43c3061, from August 2026, covering only the
+  subprocess/paths layer). The POSIX-only parts are `core/subprocess`
+  and `core/paths`; everything else already builds on portable
+  libraries. No macOS port.
 
 ## Gotchas
 
