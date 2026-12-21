@@ -164,9 +164,34 @@ inside.
     can't go through the TS intermediates (a re-encoded part dies with
     "Encoder not found"); `VideoInfo::dropped_streams` names what is
     left out and the UI says so at load.
+12. **Parts are joined by decode time, so every part must lead its
+    pictures by the same amount.** ffmpeg places a part by making its
+    first DTS follow the previous part's last. Pictures only line up if
+    first PTS minus first DTS (the encoder's reorder delay) is the same
+    in every part, and it isn't: nothing for a camera without B-frames,
+    one frame for many, two for the libx264 edges, less for an edge too
+    short to fill the delay. Every such join put two frames on one
+    timestamp and left a hole at the next: all frames present, in order,
+    wrongly timed, on most real cameras. `uniform_lead_args` moves each
+    part's DTS back until it leads by eight frames (`setts`; `pts=PTS`
+    must be spelled out or setts rewrites the PTS as well).
+13. **A part of a few frames can't be placed reliably.** ffmpeg only
+    notices where the next part begins when timestamps jump back more
+    than 0.1 s, so a shorter part was laid over its neighbour; and in a
+    part that short the demuxer hands over audio before video, so the
+    placement is taken from the audio and lands a fraction of a frame
+    off. Two measures: every other part is stamped 100 s away
+    (`-output_ts_offset`) so the boundary is never missed, and
+    `plan_segment` lets a head or tail under a quarter of a second take
+    the neighbouring GOP with it. What remains: a whole segment under a
+    quarter of a second, in a merged export, can start up to one audio
+    frame late (picture and sound together).
 
-**Verify content, not counts.** Findings 7 to 10 all shipped while
-exports had exactly the right number of frames. `ctest` runs
+**Verify content, not counts, and timing too.** Findings 7 to 10 all
+shipped while exports had exactly the right number of frames, and 12 and
+13 while every frame was the right picture in the right order: the e2e
+driver now also requires each frame's presentation time to be exactly
+one frame after the last. `ctest` runs
 `export_e2e` (`tests/e2e.sh` + `tests/e2e_export.cpp`): generated clips
 per codec/container, every stream-copied frame compared by `-f
 framemd5` hash with the source frame it must be, every frame

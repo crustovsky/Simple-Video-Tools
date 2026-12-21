@@ -238,10 +238,33 @@ std::optional<double> verified_copy_seek(const std::string &source,
     return std::nullopt;
 }
 
+// The join chains parts by decode time: a part's first DTS follows the
+// previous part's last. Pictures then only line up if every part decodes
+// the same distance ahead of what it shows (first PTS minus first DTS).
+// That distance is the encoder's reorder delay, and it differs: none for
+// a camera without B-frames, one or two frames for most, two for our
+// libx264 edges, and less than usual for an edge too short to fill the
+// delay. Each mismatch put two frames on one timestamp at one join and
+// left a hole at another. So every part's DTS is moved back until it
+// leads by the same eight frames; decoding earlier is always legal.
+// (A stream that reorders across more than eight frames is left as it
+// is.) Parts start on a keyframe, so the first packet is the first
+// picture and STARTPTS - STARTDTS is the part's own lead.
+std::vector<std::string> uniform_lead_args(double fps) {
+    char expr[128];
+    std::snprintf(expr, sizeof expr,
+                  // pts=PTS is not optional: left out, setts rewrites
+                  // the PTS too and the reordering is lost.
+                  "setts=pts=PTS:"
+                  "dts=DTS-max(0\\,8/%.6f/TB-(STARTPTS-STARTDTS))",
+                  fps);
+    return {"-bsf:v", expr};
+}
+
 void render_part(const std::string &source, const Part &planned,
                  const VideoInfo &info, const std::string &ts_path,
                  const std::atomic<bool> *cancel,
-                 const std::function<void(int)> &on_frame) {
+                 const std::function<void(int)> &on_frame, bool far) {
     Part part = planned;
     if (!part.reencode) {
         if (std::optional<double> seek =
@@ -276,8 +299,18 @@ void render_part(const std::string &source, const Part &planned,
     // take text subtitles, data tracks or cover art, and a re-encoded
     // part has no encoder for them ("Encoder not found"); probe() reports
     // what gets left out so the UI can say so at load.
-    cmd.insert(cmd.end(), {"-map", "0:v:0", "-map", "0:a?", "-f", "mpegts",
-                           ts_path});
+    cmd.insert(cmd.end(), {"-map", "0:v:0", "-map", "0:a?"});
+    std::vector<std::string> lead = uniform_lead_args(info.fps);
+    cmd.insert(cmd.end(), lead.begin(), lead.end());
+    // Every other part is stamped 100 s away from its neighbours. The
+    // join relies on ffmpeg noticing where one part's timestamps end and
+    // the next begin, and it only notices a jump back of more than 0.1 s:
+    // left alone, a part of a few frames is laid over the part before it
+    // (frames with the same presentation time). A jump of 100 s either
+    // way is never missed, and the join removes it again.
+    if (far)
+        cmd.insert(cmd.end(), {"-output_ts_offset", "100"});
+    cmd.insert(cmd.end(), {"-f", "mpegts", ts_path});
     run_ffmpeg(std::move(cmd), cancel, on_frame);
 }
 
@@ -360,12 +393,13 @@ struct TempDir {
 // Render a segment's planned parts to TS files. Progress is measured in
 // source frames rendered: progress(done, total, label) fires as re-encodes
 // advance and after each finished part. Returns the TS paths and updates
-// the frames-done count.
+// the frames-done count. `serial` counts the parts of one output file, so
+// that neighbours in the join alternate (see render_part).
 std::vector<std::string> render_parts(
     const std::string &source, const std::vector<Part> &parts,
     const VideoInfo &info, const fs::path &tmpdir, const std::string &prefix,
-    const std::string &label, int &done, int total, const Progress &progress,
-    const std::atomic<bool> *cancel) {
+    const std::string &label, int &done, int total, size_t &serial,
+    const Progress &progress, const std::atomic<bool> *cancel) {
     std::vector<std::string> rendered;
     for (size_t i = 0; i < parts.size(); i++) {
         check_cancel(cancel);
@@ -377,7 +411,8 @@ std::vector<std::string> render_parts(
             if (progress)
                 progress(done + std::min(f, cap), total, label);
         };
-        render_part(source, part, info, path, cancel, on_frame);
+        render_part(source, part, info, path, cancel, on_frame,
+                    serial++ % 2 == 1);
         done += part.frames;
         if (progress)
             progress(done, total, label);
@@ -536,20 +571,36 @@ std::vector<double> keyframes(const std::string &source,
 
 std::vector<Part> plan_segment(int in_frame, int out_frame, double fps,
                                const std::vector<double> &kfs) {
-    // Keyframe times rounded to frame numbers in the source's frame grid.
+    // Keyframes inside the range, as frame numbers on the source's grid.
     std::set<long> kf_frames;
     for (double k : kfs)
         kf_frames.insert(std::lround(k * fps));
-    std::optional<int> body_start, body_end;
+    std::vector<int> inside;
     for (long f : kf_frames)
-        if (in_frame <= f && f <= out_frame) {
-            if (!body_start)
-                body_start = static_cast<int>(f);
-            body_end = static_cast<int>(f);
-        }
+        if (in_frame <= f && f <= out_frame)
+            inside.push_back(static_cast<int>(f));
 
-    // Need a non-empty copy run to be worth splicing.
-    if (!body_start || !body_end || *body_end <= *body_start)
+    // No part may be only a few frames long: the join can't place one
+    // exactly (see render_part). So a head or tail shorter than a quarter
+    // of a second takes the neighbouring GOP with it, and a copy run that
+    // short isn't worth having.
+    const int shortest = std::max(3, static_cast<int>(std::ceil(fps / 4)));
+    size_t first = 0, last = inside.empty() ? 0 : inside.size() - 1;
+    auto too_short = [&](int frames) { return frames > 0 && frames < shortest; };
+    while (first < last && too_short(inside[first] - in_frame))
+        first++;
+    while (last > first && too_short(out_frame - inside[last]))
+        last--;
+    std::optional<int> body_start, body_end;
+    if (!inside.empty() && inside[last] - inside[first] >= shortest &&
+        !too_short(inside[first] - in_frame) &&
+        !too_short(out_frame - inside[last])) {
+        body_start = inside[first];
+        body_end = inside[last];
+    }
+
+    // Need a copy run to be worth splicing.
+    if (!body_start || !body_end)
         return {{in_frame / fps, out_frame - in_frame, true}};
 
     std::vector<Part> parts;
@@ -663,9 +714,10 @@ std::vector<std::string> export_separate(
         for (size_t i = 0; i < plans.size(); i++) {
             std::string label = "Segment " + std::to_string(i + 1) + " of " +
                                 std::to_string(segments.size());
+            size_t serial = 0;
             std::vector<std::string> ts_parts = render_parts(
                 source, plans[i], info, tmp.path, "seg" + std::to_string(i),
-                label, done, total, progress, cancel);
+                label, done, total, serial, progress, cancel);
             check_cancel(cancel);
             if (progress)
                 progress(done, total,
@@ -702,12 +754,13 @@ std::string export_merged(const std::string &source,
 
     TempDir tmp{fs::absolute(out_path).parent_path()};
     std::vector<std::string> all_parts;
+    size_t serial = 0;
     for (size_t i = 0; i < plans.size(); i++) {
         std::string label = "Segment " + std::to_string(i + 1) + " of " +
                             std::to_string(segments.size());
         std::vector<std::string> ts_parts = render_parts(
             source, plans[i], info, tmp.path, "seg" + std::to_string(i),
-            label, done, total, progress, cancel);
+            label, done, total, serial, progress, cancel);
         all_parts.insert(all_parts.end(), ts_parts.begin(), ts_parts.end());
     }
     check_cancel(cancel);
