@@ -11,7 +11,7 @@ license=('MIT')
 # export). mpv: libmpv for the previews, and the mpv binary in check().
 # dbus + xdg-desktop-portal: the open/save dialogs go through the portal;
 # without one there is no way to pick an export target.
-depends=('glfw' 'mpv' 'libepoxy' 'libglvnd' 'ffmpeg' 'dbus'
+depends=('glfw' 'mpv' 'libepoxy' 'libglvnd' 'ffmpeg' 'dbus' 'fontconfig'
          'xdg-desktop-portal' 'hicolor-icon-theme')
 makedepends=('cmake' 'ninja' 'pkgconf')
 options=('!debug')
