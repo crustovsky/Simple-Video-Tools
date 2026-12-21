@@ -11,11 +11,17 @@ Two small native Linux video tools. Each does one job.
 
 They chain: `multicam` makes the edit, `trimmer` cuts it down if needed.
 
-![The trimmer with a 43-minute recording loaded: video preview, toolbar, and a timeline with four kept segments over the waveform](docs/screenshots/trimmer.png)
-
-[Install](#install) · [Trimmer](#trimmer) · [Multicam](#multicam) ·
+[Screenshots](#screenshots) · [Install](#install) · [Trimmer](#trimmer) ·
+[Multicam](#multicam) ·
 [Building](#building-from-source) · [Status](#status-and-limits) ·
 [License](#license)
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Trimmer](docs/screenshots/trimmer.png)<br>**Trimmer**: a 43-minute recording, four kept segments over the waveform | ![Multicam editor](docs/screenshots/multicam.png)<br>**Multicam**: three cameras in sync, the one on air framed, the cut track below |
+| ![Multicam sync and settings](docs/screenshots/multicam-sync.png)<br>**Multicam**, sync and settings (`F2`): how well each recording matched, its clock drift, a nudge in frames | |
 
 ## Install
 
@@ -89,8 +95,6 @@ takes seconds: `ffmpeg -i in.ts -c copy out.mkv`.
 
 ## Multicam
 
-![The multicam editor: three cameras playing in sync in a grid, the one on air framed, and the cut track below showing which camera is used when](docs/screenshots/multicam.png)
-
 1. **New project** (start `multicam` with no arguments): pick every
    recording of the event, each camera's and phone's clips and the
    separate audio recording if there is one. Keep each camera's clips in
@@ -110,8 +114,6 @@ takes seconds: `ffmpeg -i in.ts -c copy out.mkv`.
 A camera that stopped recording, or a phone clip that covers only one
 song, simply has no picture for the rest: you can't cut to it there, and
 the track shows where.
-
-![Sync and settings: every recording with the confidence of its audio match, its clock drift, and a nudge in frames](docs/screenshots/multicam-sync.png)
 
 When a match is weak (a camera far from the sound, a clip with no
 audio), "Sync & settings" (`F2`) shows it, and a recording can be nudged
@@ -184,7 +186,8 @@ pipeline had to learn the hard way.
   on generated footage; HDR phone clips are tone mapped into an SDR
   programme, but how that looks has not been judged on real footage.
 - The multicam screenshots show a generated scene
-  (`tools/screenshots.sh`), not a real shoot.
+  (`tools/screenshots.sh`), not a real shoot, until proper ones replace
+  them.
 
 ## License
 
