@@ -37,6 +37,7 @@ struct VideoInfo {
     bool vfr = false;    // variable frame rate: frame<->time mapping drifts
     bool open_gop = false;  // set by the loader via is_open_gop()
     std::optional<int64_t> bit_rate;  // video stream bitrate, bits/s
+    std::optional<int64_t> audio_bit_rate;  // first audio stream's, bits/s
     std::string container;  // ffprobe format_name, e.g. "mpegts"
     double video_start = 0.0;  // timestamp of the first video frame, seconds
     // Streams the export leaves out (it carries the first video stream

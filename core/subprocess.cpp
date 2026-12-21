@@ -1,6 +1,7 @@
 #include "subprocess.h"
 
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -8,6 +9,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -119,6 +123,10 @@ RunResult run_impl(
         dup2(err_pipe.w, STDERR_FILENO);
         // ffmpeg reads keys from an inherited terminal ('q' quits, and it
         // switches the tty to raw mode); give children no stdin at all.
+#ifdef __linux__
+        // If the app dies (a crash, a kill), take the child with it.
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+#endif
         int nul = open("/dev/null", O_RDONLY);
         if (nul >= 0)
             dup2(nul, STDIN_FILENO);
@@ -131,8 +139,23 @@ RunResult run_impl(
     Pipe::close_end(err_pipe.w);
 
     RunResult result{0, "", ""};
-    bool terminated = false;
-    int term_polls = 0;  // poll rounds since SIGTERM was sent
+    bool terminated = false, killed = false;
+    std::chrono::steady_clock::time_point terminated_at;
+    // Whatever way this function is left with the child still running
+    // (a callback that throws, poll failing), the child is killed and
+    // reaped: never a zombie, never an ffmpeg rendering for nobody.
+    struct Reaper {
+        pid_t pid;
+        bool armed = true;
+        ~Reaper() {
+            if (!armed)
+                return;
+            kill(pid, SIGKILL);
+            int status = 0;
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+            }
+        }
+    } reaper{pid};
     // Streams point at the Pipe fds, so any exit path (including the
     // poll-error break below) leaves cleanup to the Pipe destructors.
     struct Stream {
@@ -147,12 +170,18 @@ RunResult run_impl(
         if (cancel && cancel->load() && !terminated) {
             kill(pid, SIGTERM);
             terminated = true;
+            terminated_at = std::chrono::steady_clock::now();
         }
         // A child stuck in uninterruptible IO (dead network mount) can
-        // outlive SIGTERM; escalate after ~2s so a cancel can't hang the
-        // caller forever.
-        if (terminated && ++term_polls == 10)
+        // outlive SIGTERM; escalate after two seconds so a cancel can't
+        // hang the caller forever. By the clock: poll returns at once
+        // while the child is still writing, so rounds say nothing.
+        if (terminated && !killed &&
+            std::chrono::steady_clock::now() - terminated_at >
+                std::chrono::seconds(2)) {
             kill(pid, SIGKILL);
+            killed = true;
+        }
         pollfd fds[2];
         int n = 0;
         for (Stream &s : streams)
@@ -161,6 +190,8 @@ RunResult run_impl(
         if (poll(fds, n, 200) < 0) {
             if (errno == EINTR)
                 continue;
+            // Can't watch the child any more; don't wait on it blind.
+            kill(pid, SIGKILL);
             break;
         }
         n = 0;
@@ -190,6 +221,7 @@ RunResult run_impl(
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
+    reaper.armed = false;
     if (WIFEXITED(status))
         result.status = WEXITSTATUS(status);
     else if (WIFSIGNALED(status))
