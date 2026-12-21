@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(trimmer VERSION 0.3.0 LANGUAGES CXX)
+project(simple-video-tools VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,11 +11,12 @@ endif()
 
 include(FetchContent)
 
+# Release archives pinned by hash, the same files and sums as in
+# packaging/aur/PKGBUILD: a moved tag cannot change what is built.
 FetchContent_Declare(
   imgui
-  GIT_REPOSITORY https://github.com/ocornut/imgui.git
-  GIT_TAG v1.92.0
-  GIT_SHALLOW ON
+  URL https://github.com/ocornut/imgui/archive/refs/tags/v1.92.0.tar.gz
+  URL_HASH SHA256=42250c45df2736bcef867ae4ff404d138e5135cd36466c63143b1ea3b1c81091
 )
 FetchContent_Declare(
   json
@@ -24,15 +25,13 @@ FetchContent_Declare(
 )
 FetchContent_Declare(
   catch2
-  GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-  GIT_TAG v3.7.1
-  GIT_SHALLOW ON
+  URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.7.1.tar.gz
+  URL_HASH SHA256=c991b247a1a0d7bb9c39aa35faf0fe9e19764213f28ffba3109388e62ee0269c
 )
 FetchContent_Declare(
   nfd
-  GIT_REPOSITORY https://github.com/btzy/nativefiledialog-extended.git
-  GIT_TAG v1.3.0
-  GIT_SHALLOW ON
+  URL https://github.com/btzy/nativefiledialog-extended/archive/refs/tags/v1.3.0.tar.gz
+  URL_HASH SHA256=2fea19102cf4d5283a80fb87a784792166988e85bb92baa962d34f72b22dcc1a
 )
 # Portal-backed dialogs on Linux (xdg-desktop-portal over dbus), no GTK
 # link; on Windows/macOS NFD uses the native APIs regardless.
@@ -59,7 +58,7 @@ target_include_directories(imgui PUBLIC
 # prefix built by packaging/build-static-deps.sh (put its lib/pkgconfig
 # first on PKG_CONFIG_PATH). Default OFF: dev and distro builds link the
 # system shared libs.
-option(TRIMMER_STATIC_DEPS "Link glfw, epoxy and mpv statically" OFF)
+option(SVT_STATIC_DEPS "Link glfw, epoxy and mpv statically" OFF)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(glfw3 REQUIRED IMPORTED_TARGET glfw3)
@@ -68,7 +67,7 @@ pkg_check_modules(epoxy REQUIRED IMPORTED_TARGET epoxy)
 pkg_check_modules(fontconfig REQUIRED IMPORTED_TARGET fontconfig)
 find_package(OpenGL REQUIRED)
 
-if(TRIMMER_STATIC_DEPS)
+if(SVT_STATIC_DEPS)
   # _STATIC_LDFLAGS carries the full pkg-config --static link line
   # (Libs.private closure: ffmpeg libs, libass, libplacebo, ...).
   set(GLFW_DEP ${glfw3_STATIC_LDFLAGS})
@@ -104,7 +103,7 @@ add_library(svt_ui STATIC
 target_include_directories(svt_ui PUBLIC ui)
 target_link_libraries(svt_ui PUBLIC imgui ${MPV_DEP} ${EPOXY_DEP}
                       PkgConfig::fontconfig)
-if(TRIMMER_STATIC_DEPS)
+if(SVT_STATIC_DEPS)
   target_include_directories(svt_ui PUBLIC ${mpv_STATIC_INCLUDE_DIRS}
                              ${epoxy_STATIC_INCLUDE_DIRS})
 endif()
@@ -126,7 +125,7 @@ add_executable(trimmer
 )
 target_link_libraries(trimmer PRIVATE trimmer_core svt_ui imgui nfd ${MPV_DEP}
                       ${EPOXY_DEP})
-if(TRIMMER_STATIC_DEPS)
+if(SVT_STATIC_DEPS)
   target_include_directories(trimmer PRIVATE ${mpv_STATIC_INCLUDE_DIRS}
                              ${epoxy_STATIC_INCLUDE_DIRS})
 endif()

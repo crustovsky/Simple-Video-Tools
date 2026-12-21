@@ -13,8 +13,8 @@ set -u
 BIN=$1
 WORK=$2
 case $BIN in /*) ;; *) BIN=$PWD/$BIN ;; esac  # the script cds into WORK
-FFMPEG=${TRIMMER_FFMPEG:-ffmpeg}
-FFPROBE=${TRIMMER_FFPROBE:-ffprobe}
+FFMPEG=${SVT_FFMPEG:-${TRIMMER_FFMPEG:-ffmpeg}}
+FFPROBE=${SVT_FFPROBE:-${TRIMMER_FFPROBE:-ffprobe}}
 
 command -v "$FFMPEG" >/dev/null 2>&1 || { echo "skip: no ffmpeg"; exit 77; }
 encoders=$("$FFMPEG" -hide_banner -encoders 2>/dev/null)
@@ -147,7 +147,7 @@ run h264_b1 h264_b1.mp4 yes 0
 # In and out points a frame or two off a keyframe: every frame placed
 # and timed exactly all the same. (Whole segments of a few frames are
 # not in here: merged, one can start a fraction of a frame late. See
-# "Not done" in CLAUDE.md.)
+# finding 13 in core/CLAUDE.md.)
 for src in h264.mp4 h264_nob.mp4 hevc.mp4; do
     echo "== short edges ($src)"
     info=$("$BIN" $src out_short 58:152 209:241 299:331) ||

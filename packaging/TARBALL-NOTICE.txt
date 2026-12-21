@@ -8,6 +8,8 @@ ffprobe sit beside them, all built with their GPL parts enabled. The
 tarball as a whole is therefore distributed under the GNU General Public
 License, version 3 or later (GPL-3.0.txt).
 
+The notices of the libraries linked in are in the licenses folder.
+
 Source for everything in it:
   this project            https://github.com/crustovsky/Simple-Video-Tools
   the linked libraries    packaging/build-static-deps.sh in that repository

@@ -1,5 +1,5 @@
 # Maintainer: Michal Skorupka <michal@skorupka.me>
-pkgname=simple-lossless-video-trimmer
+pkgname=simple-video-tools
 pkgver=0.3.0
 pkgrel=1
 pkgdesc="Simple Video Tools: a lossless video trimmer and a multicam editor that syncs recordings by sound"
@@ -35,7 +35,7 @@ sha256sums=('PIN_AFTER_TAG'
 
 build() {
   cmake -S "Simple-Video-Tools-$pkgver" -B build -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=/usr \
     -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
     -DFETCHCONTENT_SOURCE_DIR_IMGUI="$srcdir/imgui-$_imgui" \
     -DFETCHCONTENT_SOURCE_DIR_JSON="$srcdir/json" \
@@ -53,4 +53,8 @@ check() {
 package() {
   DESTDIR="$pkgdir" cmake --install build
   install -Dm644 "Simple-Video-Tools-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # Linked into the binaries, so their notices travel with them.
+  install -Dm644 "imgui-$_imgui/LICENSE.txt" "$pkgdir/usr/share/licenses/$pkgname/imgui.txt"
+  install -Dm644 json/LICENSE.MIT "$pkgdir/usr/share/licenses/$pkgname/nlohmann-json.txt"
+  install -Dm644 "nativefiledialog-extended-$_nfd/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/nativefiledialog-extended.txt"
 }

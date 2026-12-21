@@ -8,7 +8,8 @@ does one job well and they chain through plain files.
 - `trimmer/`: Simple Lossless Video Trimmer. Cut one long recording on a
   single-track timeline, export losslessly where possible. Released.
 - `multicam/`: Simple Multicam Editor. Sync several recordings of one
-  event, switch between angles, export one full-length edit. In progress.
+  event, switch between angles, export one full-length edit. Complete
+  loop, first shipped in 0.3.0.
 - `core/`: what the tools share without a UI. Binary lookup,
   subprocesses, probe, the smart-render export.
 - `ui/`: the window (GLFW + ImGui, fractional scaling) and the mpv video
@@ -78,14 +79,19 @@ every test green when it does.
 Set up the same way as superfar and C64UV; the rulesets, `protect.sh` and
 `release.sh` are shared with them, so change all of them together.
 
-- `packaging/aur/PKGBUILD` is the Arch package (AUR name
-  `simple-lossless-video-trimmer`): both tools, each with its `.desktop`
-  entry and icons, dynamic linking against system ffmpeg/libmpv,
-  FetchContent deps listed in `source=()` with checksums, built with the
-  network unshared. `tools/mkpkg.sh` builds it from the checkout. The
-  AUR clone lives in `../aur-simple-lossless-video-trimmer`; the
-  maintainer pushes it (the key has a passphrase). See
-  `packaging/aur/README.md`.
+- `packaging/aur/PKGBUILD` is the Arch package, `simple-video-tools`:
+  both tools, each with its `.desktop` entry and icons, dynamic linking
+  against system ffmpeg/libmpv, FetchContent deps listed in `source=()`
+  with checksums and handed over as unpacked folders, so the build
+  itself downloads nothing. `tools/mkpkg.sh` builds it from the last
+  commit. **Nothing has been pushed to the AUR yet**; when it is, the
+  clone lives in `../aur-simple-video-tools` and the maintainer pushes
+  it (the key has a passphrase). See `packaging/aur/README.md`.
+- The CMake project is `simple-video-tools`; its `VERSION` is the one
+  source of the version, read by a regex in `tools/release.sh`,
+  `tools/checksums.sh` and `release.yml` (change all three together).
+  Build dependencies are release archives pinned by sha256, in
+  `CMakeLists.txt` and the PKGBUILD alike.
 - `.github/workflows/ci.yml`, on every pull request and on main, in Arch
   containers (current ffmpeg): `build-test` (build + ctest) and
   `packages` (the PKGBUILD through `tools/mkpkg.sh`, check() included).
@@ -93,12 +99,19 @@ Set up the same way as superfar and C64UV; the rulesets, `protect.sh` and
   sees the code is `release.yml`, whose static build can be run on any
   branch with workflow_dispatch.
 - `release.yml` (v* tags): refuses a tag that is not on main or that
-  disagrees with CMakeLists.txt, then attaches to the GitHub release
+  disagrees with CMakeLists.txt. The build jobs only read and hand
+  their files over as artifacts; the one job with write access,
+  `publish`, puts them on a **draft** release, downloads them again,
+  checks them against the digests GitHub took, and makes the release
+  public last. A failed build leaves nothing public. On the release:
   - the static tarball `simple-video-tools-X.Y.Z-linux-x86_64.tar.gz`:
     `packaging/build-static-deps.sh` builds pinned static
-    glfw/epoxy/ffmpeg libs/libass/libplacebo/libmpv,
-    `-DTRIMMER_STATIC_DEPS=ON` links both tools against them, and
-    checksummed BtbN static ffmpeg/ffprobe sit next to the binaries;
+    glfw/epoxy/ffmpeg libs/libass/libplacebo/libmpv (every download
+    checked against a sha256 in the script),
+    `-DSVT_STATIC_DEPS=ON` links both tools against them, and
+    checksummed BtbN static ffmpeg/ffprobe sit next to the binaries,
+    with the linked libraries' notices in `licenses/`; both test
+    suites run against that bundled ffmpeg before packaging;
   - the pacman package;
   - `SHA256SUMS` over both (`tools/checksums.sh`).
 - The rules on GitHub are files in `.github/rulesets/`, applied by
@@ -119,10 +132,9 @@ A release is three steps, because main only takes pull requests:
 Never tag by hand and never move a tag.
 
 - The repo was renamed to Simple-Video-Tools after v0.2.1. GitHub names
-  a tag tarball's top folder after the repo's current name, so the same
-  tag now downloads with a different folder and a different sha256: the
-  AUR recipe published for 0.2.1 fails its checksum until 0.3.0 replaces
-  it.
+  a tag tarball's top folder after the repo's current name, so an old
+  tag now downloads with a different folder and a different sha256 than
+  when it was made. Don't pin anything to the v0.2.1 tarball.
 - `tools/screenshots.sh` re-renders the multicam screenshots in the
   README from a generated shoot.
 - Linux only today. A Windows build is planned (the tools are to be
@@ -144,8 +156,8 @@ Never tag by hand and never move a tag.
 - Free the mpv render context before destroying the mpv handle.
 - Scrubbing uses keyframe seeks while dragging and one exact seek on
   release. A global `hr-seek=yes` can't scrub in real time.
-- File dialogs run between frames with playback paused, never inside
-  NewFrame/Render. If NFD init fails, disable dialogs and skip `NFD_Quit`.
+- File dialogs run on a worker thread behind a modal, with playback
+  paused; never call NFD inside NewFrame/Render. If NFD init fails, disable dialogs and skip `NFD_Quit`.
 - GLFW/libdecor pulls GTK in-process on Wayland, so launching with a
   broken PATH crashes in gdk-pixbuf before the app starts. That's the
   desktop, not the app.

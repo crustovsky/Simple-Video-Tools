@@ -17,11 +17,11 @@ set -eu
 # What differs between the repositories that share this script.
 name="Simple Video Tools"
 pkgbuild=packaging/aur/PKGBUILD
-version() { sed -n 's/^project(trimmer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt; }
+version() { sed -n 's/^project(simple-video-tools VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt; }
 bump() { # the one source of the version, and the package's. The first
          # checksum is the tag tarball's, which doesn't exist yet: until
          # the checksum step it says so, and a build from it fails loudly.
-    sed -i "s/^project(trimmer VERSION [0-9.]*/project(trimmer VERSION $1/" CMakeLists.txt
+    sed -i "s/^project(simple-video-tools VERSION [0-9.]*/project(simple-video-tools VERSION $1/" CMakeLists.txt
     sed -i "s/^pkgver=.*/pkgver=$1/; s/^pkgrel=.*/pkgrel=1/; s/^sha256sums=('[^']*'/sha256sums=('PIN_AFTER_TAG'/" "$pkgbuild"
     git add CMakeLists.txt "$pkgbuild"
 }

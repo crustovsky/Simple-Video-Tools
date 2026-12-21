@@ -1,7 +1,8 @@
 # Final hand-test checklist (pre-tag)
 
 One full pass of this list on a real recording (plus the noted synthetic
-cases) is the gate for tagging a release and flipping the repo public.
+cases) is the gate for tagging a release. It covers the trimmer; multicam has
+no hand-test list yet (multicam/CLAUDE.md lists what is unverified).
 Automated coverage (ctest, CI, export e2e) already guards the logic; this
 list is only what needs human eyes and hands.
 

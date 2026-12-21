@@ -11,8 +11,10 @@ on:
         description: "Existing tag: only build its pacman package and attach it to that release"
         required: false
 
+# The builds only read. The one job that writes to the release is
+# `publish`, which builds nothing and runs no downloaded code.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # The rules forbid moving and deleting tags, not making them: a tag on a
@@ -21,10 +23,11 @@ jobs:
   on-main:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.tag || github.ref_name }}
           fetch-depth: 0  # main too, to see that the tag is on it
+          persist-credentials: false
       - name: Check that the tag is on main and matches the version
         if: ${{ inputs.tag || startsWith(github.ref, 'refs/tags/') }}
         env:
@@ -32,7 +35,7 @@ jobs:
         run: |
           git merge-base --is-ancestor HEAD origin/main \
             || { echo "$TAG is not on main: a release is tagged by tools/release.sh --tag" >&2; exit 1; }
-          ver=$(sed -n 's/^project(trimmer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          ver=$(sed -n 's/^project(simple-video-tools VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           [ "v$ver" = "$TAG" ] || { echo "CMakeLists.txt says $ver, tag is $TAG: run tools/release.sh" >&2; exit 1; }
 
   linux-static:
@@ -43,10 +46,12 @@ jobs:
     # static ffmpeg/ffprobe executables next to it. Remaining runtime deps
     # are desktop-base shared libs (glibc 2.39 floor from ubuntu-24.04,
     # GL loaded at runtime, fontconfig/freetype/harfbuzz/fribidi, alsa,
-    # pulse, dbus, zlib).
+    # dbus, zlib).
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends
           build-essential meson ninja-build nasm pkg-config cmake curl
           ca-certificates python3-jinja2
@@ -55,7 +60,7 @@ jobs:
           libfreetype-dev libfribidi-dev libharfbuzz-dev libfontconfig-dev
           libasound2-dev zlib1g-dev libdbus-1-dev
           libgl-dev libegl-dev libgles-dev
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/static-deps
           key: static-deps-${{ hashFiles('packaging/build-static-deps.sh') }}
@@ -63,7 +68,7 @@ jobs:
       - name: Build
         run: |
           PKG_CONFIG_PATH="$PWD/build/static-deps/lib/pkgconfig" \
-            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRIMMER_STATIC_DEPS=ON
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSVT_STATIC_DEPS=ON
           cmake --build build
           ctest --test-dir build --output-on-failure -E export_e2e
       - name: Fetch static ffmpeg
@@ -78,29 +83,37 @@ jobs:
           curl -fsSL -o ffmpeg.tar.xz "$FFMPEG_URL"
           echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c -
           tar -xf ffmpeg.tar.xz --strip-components=2 --wildcards "*/bin/ffmpeg" "*/bin/ffprobe"
-      - name: Export test against the bundled ffmpeg
-        run: TRIMMER_FFMPEG="$PWD/ffmpeg" TRIMMER_FFPROBE="$PWD/ffprobe"
+      - name: Tests against the bundled ffmpeg
+        # The trimmer's export check, then the multicam tests again: the
+        # ffmpeg that ships is the one that must pass, not the runner's.
+        run: |
+          export SVT_FFMPEG="$PWD/ffmpeg" SVT_FFPROBE="$PWD/ffprobe"
           ./tests/e2e.sh build/trimmer_e2e "$PWD/build/e2e-bundled"
+          ./build/multicam_tests
       - name: Package tarball
         run: |
           NAME="simple-video-tools-${GITHUB_REF_NAME#v}-linux-x86_64"
           [ "$GITHUB_REF_TYPE" = tag ] || NAME="simple-video-tools-$(git rev-parse --short HEAD)-linux-x86_64"
-          mkdir -p "stage/$NAME"
+          mkdir -p "stage/$NAME/licenses"
           install -m755 build/trimmer build/multicam ffmpeg ffprobe "stage/$NAME/"
           install -m644 README.md LICENSE packaging/GPL-3.0.txt "stage/$NAME/"
           install -m644 packaging/TARBALL-NOTICE.txt "stage/$NAME/NOTICE.txt"
+          # The notices of everything linked in. A missing file fails the
+          # build: a tarball without them must not go out.
+          src=build/static-deps/src
+          lic() { install -m644 "$1" "stage/$NAME/licenses/$2"; }
+          lic build/_deps/imgui-src/LICENSE.txt   imgui.txt
+          lic build/_deps/json-src/LICENSE.MIT    nlohmann-json.txt
+          lic build/_deps/nfd-src/LICENSE         nativefiledialog-extended.txt
+          lic "$src"/glfw-*/LICENSE.md            glfw.txt
+          lic "$src"/libepoxy-*/COPYING           libepoxy.txt
+          lic "$src"/libass-*/COPYING             libass.txt
+          lic "$src"/libplacebo/LICENSE           libplacebo-LGPL-2.1.txt
+          lic "$src"/mpv-*/Copyright              mpv-Copyright.txt
+          lic "$src"/ffmpeg-*/LICENSE.md          ffmpeg.txt
           tar -C stage -czf "$NAME.tar.gz" "$NAME"
           echo "TARBALL=$NAME.tar.gz" >> "$GITHUB_ENV"
-      - name: Upload to release
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" --generate-notes || true
-          gh release upload "$GITHUB_REF_NAME" "$TARBALL" --clobber
-      - name: Upload artifact (non-tag runs)
-        if: "!startsWith(github.ref, 'refs/tags/')"
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-tarball
           path: ${{ env.TARBALL }}
@@ -114,11 +127,12 @@ jobs:
     steps:
       - name: Install build dependencies
         run: pacman -Syu --noconfirm --needed base-devel cmake ninja git
-          github-cli glfw mpv libepoxy libglvnd dbus ffmpeg
+          glfw mpv libepoxy libglvnd dbus ffmpeg fontconfig
           xdg-desktop-portal hicolor-icon-theme
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.TAG || github.ref }}
+          persist-credentials: false
       # Built from the checkout, not from the tag tarball: the in-tree
       # PKGBUILD gets that tarball's checksum only afterwards
       # (tools/release.sh --checksum).
@@ -127,47 +141,56 @@ jobs:
           useradd -m builder
           chown -R builder .
           su builder -c "git config --global safe.directory '*' && tools/mkpkg.sh"
-      - name: Upload to release
-        if: env.TAG != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh release create "$TAG" --generate-notes || true
-          gh release upload "$TAG" packaging/aur/*.pkg.tar.zst --clobber
-      - name: Upload artifact (non-tag runs)
-        if: env.TAG == ''
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: arch-package
           path: packaging/aur/*.pkg.tar.zst
 
-  # Last, over what the release really holds: the files are downloaded
-  # again, compared with the digests GitHub took when they were uploaded,
-  # and listed in SHA256SUMS by tools/checksums.sh. A manual run for an
-  # existing tag ends here too, since it replaces the pacman package.
-  checksums:
+  # The only job that writes. The release is a draft until everything is
+  # on it and checked: the files are uploaded, downloaded again, compared
+  # with the digests GitHub took at upload, listed in SHA256SUMS by
+  # tools/checksums.sh, and only then is it made public. A failed build
+  # leaves no release, or a draft nobody sees. A manual run for an
+  # existing tag replaces the pacman package of that release.
+  publish:
     needs: [linux-static, arch-package]
     # The static build is skipped in a manual run for a tag; none may fail.
     if: ${{ !cancelled() && needs.arch-package.result == 'success' && !contains(needs.*.result, 'failure') && (inputs.tag || startsWith(github.ref, 'refs/tags/')) }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Fetch the release files
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: built
+          merge-multiple: true
+      - name: Upload to a draft release
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --draft --generate-notes --verify-tag
+          gh release upload "$TAG" built/simple-* --clobber
+      - name: Fetch the release files back and check them
         run: |
           mkdir dist
           gh release download "$TAG" --dir dist --pattern 'simple-*'
-          gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[]
+          # Listed, not fetched by tag: a draft has no tag endpoint yet.
+          gh api "repos/$GH_REPO/releases" --paginate --jq '.[]
+            | select(.tag_name == env.TAG) | .assets[]
             | select(.name | startswith("simple-")) | select(.digest != null)
             | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > uploaded.sums
           cat uploaded.sums
+          [ -s uploaded.sums ] || { echo "no digests for $TAG" >&2; exit 1; }
           (cd dist && sha256sum -c --quiet ../uploaded.sums)
-      - name: Write SHA256SUMS and attach it
+      - name: Write SHA256SUMS, attach it, publish
         run: |
           tools/checksums.sh dist "${TAG#v}"
           cat dist/SHA256SUMS
           gh release upload "$TAG" dist/SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false
