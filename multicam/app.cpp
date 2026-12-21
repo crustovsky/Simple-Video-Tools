@@ -945,7 +945,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     "positive nudge shows a later moment of that "
                     "recording. Video moves in frames, audio in "
                     "milliseconds.",
-                    sync::MIN_CONFIDENCE);
+                    audiosync::MIN_CONFIDENCE);
                 if (ImGui::BeginTable("sources", 5,
                                       ImGuiTableFlags_RowBg |
                                           ImGuiTableFlags_SizingStretchProp)) {
@@ -966,7 +966,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                         ImGui::TableNextColumn();
                         if (s.id == project.sync_reference)
                             ImGui::TextDisabled("reference");
-                        else if (s.confidence < sync::MIN_CONFIDENCE)
+                        else if (s.confidence < audiosync::MIN_CONFIDENCE)
                             ImGui::TextColored(
                                 ImVec4(1.0f, 0.45f, 0.4f, 1.0f),
                                 "%.1f  check", s.confidence);
