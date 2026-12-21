@@ -25,19 +25,17 @@ They chain: `multicam` makes the edit, `trimmer` cuts it down if needed.
 
 ## Install
 
-On Arch both tools are in the AUR as one package,
-[simple-lossless-video-trimmer](https://aur.archlinux.org/packages/simple-lossless-video-trimmer),
-built from the release's source: `paru -S simple-lossless-video-trimmer`,
-or `makepkg -si` in a clone.
-
 Each [release](https://github.com/crustovsky/Simple-Video-Tools/releases)
-also carries:
+carries:
 
-- a pacman package: `pacman -U simple-lossless-video-trimmer-*.pkg.tar.zst`
+- a pacman package for Arch, with both tools:
+  `pacman -U simple-video-tools-*.pkg.tar.zst`. It is not in the AUR
+  yet; until it is, `tools/mkpkg.sh` in a checkout builds the same
+  package.
 - a self-contained `linux-x86_64` tarball: both tools with
   glfw/epoxy/libmpv linked statically and static `ffmpeg`/`ffprobe`
   beside them. It needs only desktop-base libraries (glibc 2.39 or
-  newer, GL, fontconfig/freetype, alsa/pulse, dbus). Unpack and run.
+  newer, GL, fontconfig/freetype, alsa, dbus). Unpack and run.
 
 `SHA256SUMS` on the release lists both: with it beside what you
 downloaded, `sha256sum -c --ignore-missing SHA256SUMS` says whether the
@@ -46,7 +44,7 @@ file arrived whole.
 Anywhere else, [build it from source](#building-from-source).
 
 Both tools run `ffmpeg` and `ffprobe` as programs (found on `PATH`, next
-to the binary, or through `TRIMMER_FFMPEG` / `TRIMMER_FFPROBE`), and
+to the binary, or through `SVT_FFMPEG` / `SVT_FFPROBE`), and
 open their file dialogs through `xdg-desktop-portal`.
 
 ## Trimmer
@@ -199,6 +197,7 @@ The source is MIT (see `LICENSE`).
 The release tarball is a different matter: it links libmpv and ffmpeg's
 libraries statically and carries `ffmpeg` and `ffprobe`, all in their
 GPL builds, so that tarball as a whole is distributed under
-GPL-3.0-or-later. It includes the GPL's text and a note saying so. The
-pacman package holds only this project's own binaries and is MIT; the
-mpv and ffmpeg it uses are your distribution's.
+GPL-3.0-or-later. It includes the GPL's text, a note saying so, and the
+notices of everything linked in (`licenses/`). The pacman package holds
+only this project's own binaries and is MIT; the mpv and ffmpeg it uses
+are your distribution's.

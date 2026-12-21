@@ -13,12 +13,16 @@ namespace paths {
 
 namespace {
 
-std::string env_override_var(const std::string &name) {
-    if (name == "ffmpeg")
-        return "TRIMMER_FFMPEG";
-    if (name == "ffprobe")
-        return "TRIMMER_FFPROBE";
-    return "";
+// SVT_FFMPEG / SVT_FFPROBE, or their names from when this was the
+// trimmer alone, which keep working.
+const char *env_override(const std::string &name) {
+    if (name != "ffmpeg" && name != "ffprobe")
+        return nullptr;
+    const std::string upper = name == "ffmpeg" ? "FFMPEG" : "FFPROBE";
+    for (const char *prefix : {"SVT_", "TRIMMER_"})
+        if (const char *v = std::getenv((prefix + upper).c_str()); v && *v)
+            return v;
+    return nullptr;
 }
 
 bool executable_file(const fs::path &p) {
@@ -42,9 +46,7 @@ fs::path exe_dir() {
 }  // namespace
 
 std::string binary_path(const std::string &name) {
-    std::string var = env_override_var(name);
-    if (const char *override_ = var.empty() ? nullptr : std::getenv(var.c_str());
-        override_ && *override_) {
+    if (const char *override_ = env_override(name)) {
         if (!fs::is_regular_file(override_))
             throw std::runtime_error(name + " override does not exist: " +
                                      override_);
@@ -69,8 +71,10 @@ std::string binary_path(const std::string &name) {
         }
     }
     throw std::runtime_error("Could not find '" + name +
-                             "' on PATH. Install it or set " +
-                             (var.empty() ? "the override env var" : var) +
+                             "' on PATH. Install it" +
+                             (name == "ffmpeg"    ? " or set SVT_FFMPEG"
+                              : name == "ffprobe" ? " or set SVT_FFPROBE"
+                                                  : "") +
                              ".");
 }
 

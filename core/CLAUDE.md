@@ -2,8 +2,8 @@
 
 Shared by every tool. UI-free, under test.
 
-- `paths.{h,cpp}`: the single binary resolver. `TRIMMER_FFMPEG` /
-  `TRIMMER_FFPROBE` env override, then next to the executable (release
+- `paths.{h,cpp}`: the single binary resolver. `SVT_FFMPEG` /
+  `SVT_FFPROBE` env override (the older `TRIMMER_*` names still work), then next to the executable (release
   tarballs ship ffmpeg there), then PATH.
 - `subprocess.{h,cpp}`: POSIX fork/exec runner. Captured or streamed stdout
   (ffmpeg `-progress`), a raw-chunk sink for PCM, SIGTERM on cancel. Pipe

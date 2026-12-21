@@ -25,7 +25,7 @@ Out of scope (do not add):
 
 ## Status
 
-Milestones 1 to 4 are done: import, sync, project file, proxies, the
+All five milestones are done: import, sync, project file, proxies, the
 grid preview, live switching, cut editing with undo, and export. The
 whole loop works, from the start window or the command line, and it
 installs alongside the trimmer (binary, `packaging/multicam.desktop`,
@@ -253,8 +253,8 @@ Also:
   in the kernel on the inherited DRM fd).
 - Still to measure: decode load with 4-6 tiles on hour-long proxies.
 
-No program monitor in v1. Highlight the active tile while switching, and
-play cut segments by seeking the grid.
+The output view is the grid's own picture cropped to the tile on air
+(see the workflow above), not a second player.
 
 ## Export
 
@@ -363,8 +363,7 @@ it); a killed export leaves its hidden temp folder behind.
 3. ~~Live switching, cut track, tweaking, undo/redo~~ done
 4. ~~Export (smart-render main camera, re-encode others, join, master
    audio)~~ done
-5. ~~New and open from the UI, packaging~~ done. The static release
-   tarball does not carry multicam yet.
+5. ~~New and open from the UI, packaging~~ done
 
 ## Shoot-day notes (for the user, not the code)
 

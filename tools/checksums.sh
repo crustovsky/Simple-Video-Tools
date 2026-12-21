@@ -11,7 +11,7 @@
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="${1:-$root/dist}"
-ver="${2:-$(sed -n 's/^project(trimmer VERSION \([0-9.]*\).*/\1/p' "$root/CMakeLists.txt")}"
+ver="${2:-$(sed -n 's/^project(simple-video-tools VERSION \([0-9.]*\).*/\1/p' "$root/CMakeLists.txt")}"
 pkg="$(sed -n 's/^pkgname=//p' "$root/packaging/aur/PKGBUILD")"
 cd "$dir"
 tmp=$(mktemp -d)

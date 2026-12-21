@@ -21,8 +21,10 @@ jobs:
     steps:
       - name: Install toolchain and dependencies
         run: pacman -Syu --noconfirm --needed base-devel cmake ninja git
-          glfw mpv libepoxy libglvnd dbus ffmpeg
-      - uses: actions/checkout@v4
+          glfw mpv libepoxy libglvnd dbus ffmpeg fontconfig
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Configure
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -38,16 +40,18 @@ jobs:
     steps:
       - name: Install build dependencies
         run: pacman -Syu --noconfirm --needed base-devel cmake ninja git
-          glfw mpv libepoxy libglvnd dbus ffmpeg xdg-desktop-portal
+          glfw mpv libepoxy libglvnd dbus ffmpeg fontconfig xdg-desktop-portal
           hicolor-icon-theme
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       # makepkg refuses to run as root.
       - name: Build package
         run: |
           useradd -m builder
           chown -R builder .
           su builder -c "git config --global safe.directory '*' && tools/mkpkg.sh"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: arch-package
           path: packaging/aur/*.pkg.tar.zst

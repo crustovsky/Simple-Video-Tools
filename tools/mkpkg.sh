@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds the pacman package from this checkout rather than from a release
-# tarball, so it works before a tag exists. The result lands in
+# Builds the pacman package from this checkout's last commit (uncommitted
+# changes are not in it) rather than from a release tarball, so it works
+# before a tag exists. The result lands in
 # packaging/aur as <pkgname>-<version>-<rel>-<arch>.pkg.tar.zst. The
 # libraries the build bundles (imgui and the rest of source=()) are still
 # downloaded, once, next to the PKGBUILD.
