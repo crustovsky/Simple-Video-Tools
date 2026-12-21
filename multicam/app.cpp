@@ -169,6 +169,8 @@ std::string pick_export_path(const std::string &dir,
     return path;
 }
 
+}  // namespace
+
 void write_ppm(const std::string &path, GLFWwindow *win) {
     int w = 0, h = 0;
     glfwGetFramebufferSize(win, &w, &h);
@@ -182,6 +184,8 @@ void write_ppm(const std::string &path, GLFWwindow *win) {
                         &rgba[(static_cast<size_t>(y) * w + x) * 4]),
                     3);
 }
+
+namespace {
 
 // Smoke runs can drive the UI: a script of key names and waits, e.g.
 // "500 2 800 1 space up comma 3000 ctrl+s". A number waits that many

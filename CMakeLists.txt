@@ -143,6 +143,7 @@ target_compile_options(multicam_core PRIVATE -Wall -Wextra)
 
 add_executable(multicam
   multicam/app.cpp
+  multicam/launcher.cpp
   multicam/main.cpp
 )
 target_link_libraries(multicam PRIVATE multicam_core svt_ui nfd)

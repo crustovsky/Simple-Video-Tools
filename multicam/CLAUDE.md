@@ -27,9 +27,12 @@ Out of scope (do not add):
 
 Milestones 1 to 4 are done: import, sync, project file, proxies, the
 grid preview, live switching, cut editing with undo, and export. The
-whole loop works; import still happens on the command line.
+whole loop works, from the start window or the command line. Not
+packaged: `multicam` is built but not installed, and has no desktop
+entry or icon yet.
 
 ```sh
+multicam                                 # start window: new or open
 multicam import play.multicam.json rec/take.wav camA/*.MP4 phone=clip.mov
 multicam show play.multicam.json
 multicam proxies play.multicam.json      # optional; the editor does it too
@@ -56,6 +59,12 @@ Modules:
 - `edit.{h,cpp}`: cut-list operations, coverage ranges, undo history.
 - `export.{h,cpp}`: the plan (`plan_pieces`) and the render.
 - `app.{h,cpp}`: the editor window (uses `ui/`).
+- `launcher.cpp`: the start window. New project: pick the recordings,
+  pick where the project goes, import and sync with progress
+  (`create_project`, the same call the CLI makes). Devices come from the
+  folders; naming them by hand (`DEVICE=FILE`) is CLI only. Its dialogs
+  can't be scripted, so only its first frame is checked
+  (`multicam --smoke out.ppm`).
 - `main.cpp`: entry point and the shell subcommands.
 
 ## Workflow
@@ -341,7 +350,9 @@ it); a killed export leaves its hidden temp folder behind.
 3. ~~Live switching, cut track, tweaking, undo/redo~~ done
 4. ~~Export (smart-render main camera, re-encode others, join, master
    audio)~~ done
-5. Import and open from the UI (file dialogs), packaging
+5. ~~New and open from the UI~~ done. Packaging (install, desktop entry,
+   icon, AUR) is open: it changes what the trimmer's package ships, so
+   it waits for a decision.
 
 ## Shoot-day notes (for the user, not the code)
 

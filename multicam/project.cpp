@@ -468,4 +468,16 @@ Project load(const std::string &path) {
         fs::absolute(path).lexically_normal().parent_path().string());
 }
 
+Project create_project(
+    const std::vector<std::pair<std::string, std::string>> &inputs,
+    const std::string &project_path, const Progress &progress,
+    const std::atomic<bool> *cancel) {
+    if (std::filesystem::exists(project_path))
+        throw std::runtime_error(project_path + " already exists.");
+    Project p = import_sources(inputs);
+    sync_sources(p, progress, cancel);
+    save(p, project_path);
+    return p;
+}
+
 }  // namespace multicam

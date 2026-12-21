@@ -91,7 +91,9 @@ every test green when it does.
   namcap in a scratch dir, copy the PKGBUILD to the AUR clone,
   `makepkg --printsrcinfo > .SRCINFO`, commit there.
 - Packaging still ships the trimmer only (binary, `.desktop`, icons).
-  multicam joins it when it has a UI.
+  multicam is complete enough to ship but has no install rule, desktop
+  entry or icon; adding them changes the package, so it is the
+  maintainer's call.
 - No Windows or macOS port. A partial Windows port of the subprocess/paths
   layer is parked on the `windows-port` branch, well behind main.
 
