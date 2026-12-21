@@ -1,0 +1,340 @@
+#include "proxy.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+
+#include <sys/stat.h>
+
+#include "cutter.h"
+#include "paths.h"
+
+namespace multicam {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string fmt(const char *format, double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, format, v);
+    return buf;
+}
+
+std::string fps_text(const Project &p) {
+    return std::to_string(p.fps_num) + "/" + std::to_string(p.fps_den);
+}
+
+// FNV-1a, as 16 hex digits: enough to tell cache entries apart.
+std::string hash_hex(const std::string &text) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : text) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx",
+                  static_cast<unsigned long long>(h));
+    return buf;
+}
+
+// Identity of a source file as far as a cache cares: path, size, mtime.
+std::string file_key(const std::string &path) {
+    struct stat st{};
+    if (stat(path.c_str(), &st) != 0)
+        throw std::runtime_error("Cannot read " + path);
+    return path + "|" + std::to_string(st.st_size) + "|" +
+           std::to_string(st.st_mtim.tv_sec) + "." +
+           std::to_string(st.st_mtim.tv_nsec);
+}
+
+// One EDL entry. The %N% form takes the next N bytes as the file name
+// whatever they contain (commas, semicolons, spaces).
+std::string entry(const std::string &path, double start, double length) {
+    return "%" + std::to_string(path.size()) + "%" + path + "," +
+           fmt("%.6f", start) + "," + fmt("%.6f", length) + "\n";
+}
+
+// Where on the timeline the stream changes file for frame k: a hair
+// before it. A boundary exactly on a frame's timestamp is decided by
+// float rounding, and mpv then shows the old file one frame too long.
+// Frames themselves must stay on the grid: a stream half a frame out of
+// step makes the stack filter emit twice as many frames.
+constexpr double HAIR = 0.001;
+double edge(int k, double fps) {
+    return k <= 0 ? 0.0 : k / fps - HAIR;
+}
+
+// Black for frames [from, to) of the timeline.
+std::string filler(const std::string &black, int from, int to, double fps) {
+    const int chunk = static_cast<int>(std::floor(FILLER_SECONDS * fps)) - 2;
+    std::string out;
+    for (; from < to; from += chunk) {
+        const int next = std::min(to, from + chunk);
+        // Entered at its second frame, a hair early, like a clip.
+        out += entry(black, from == 0 ? 0.0 : 1 / fps - HAIR,
+                     edge(next, fps) - edge(from, fps));
+    }
+    return out;
+}
+
+// Run ffmpeg writing to a hidden temp name, renamed into place only on
+// success. `tail` holds everything from the output format on.
+void render(std::vector<std::string> cmd, const std::string &format,
+            const std::string &out, const std::atomic<bool> *cancel,
+            const std::function<void(int)> &on_frame) {
+    const std::string tmp = out + ".part";
+    cmd.insert(cmd.end(), {"-f", format, tmp});
+    try {
+        cutter::run_ffmpeg(std::move(cmd), cancel, on_frame);
+        fs::rename(tmp, out);
+    } catch (...) {
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        throw;
+    }
+}
+
+const std::vector<std::string> H264 = {
+    // Short GOP and no B-frames: every seek lands within half a second
+    // of decoding, which is what makes the grid scrub.
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+    "-g", "12", "-bf", "0", "-pix_fmt", "yuv420p"};
+
+void build_video(const Project &p, const Grid &g, const Source &s,
+                 const std::string &out, const std::atomic<bool> *cancel,
+                 const std::function<void(int)> &on_frame) {
+    const std::string size =
+        std::to_string(g.tile_w) + ":" + std::to_string(g.tile_h);
+    std::vector<std::string> cmd = {
+        paths::binary_path("ffmpeg"), "-v", "error", "-y", "-i", s.path,
+        "-map", "0:v:0", "-an", "-sn", "-vf",
+        // Clock rate first, then constant frame rate from time 0 (a video
+        // stream that starts late is padded with its first frame, so
+        // proxy time stays source time), then the tile.
+        "setpts=PTS/" + fmt("%.9f", s.rate) + ",fps=" + fps_text(p) +
+            ":start_time=0,scale=" + size +
+            ":force_original_aspect_ratio=decrease,pad=" + size +
+            ":-1:-1,setsar=1"};
+    cmd.insert(cmd.end(), H264.begin(), H264.end());
+    render(std::move(cmd), "matroska", out, cancel, on_frame);
+}
+
+void build_black(const Project &p, const Grid &g, const std::string &out,
+                 const std::atomic<bool> *cancel) {
+    std::vector<std::string> cmd = {
+        paths::binary_path("ffmpeg"), "-v", "error", "-y", "-f", "lavfi",
+        "-i",
+        "color=black:s=" + std::to_string(g.tile_w) + "x" +
+            std::to_string(g.tile_h) + ":r=" + fps_text(p) +
+            ":d=" + std::to_string(FILLER_SECONDS)};
+    cmd.insert(cmd.end(), H264.begin(), H264.end());
+    render(std::move(cmd), "matroska", out, cancel, nullptr);
+}
+
+// The master audio as the programme hears it: on the main camera's
+// clock, starting at global time 0, exactly the programme long.
+void build_audio(const Project &p, const Source &s, const std::string &out,
+                 const std::atomic<bool> *cancel) {
+    const double length = programme_frames(p) / p.fps();
+    // After the rate change sample time is source_time / rate, which is
+    // global time minus this:
+    const double shift = global_time(s, 0.0);
+    std::string af =
+        "aresample=48000:async=1:first_pts=" +
+        std::to_string(std::lround(s.start_time * 48000)) +
+        ",asetrate=" + fmt("%.6f", 48000 * s.rate) + ",aresample=48000,";
+    if (shift > 0)
+        af += "adelay=" + fmt("%.3f", shift * 1000) + ":all=1,";
+    else if (shift < 0)
+        af += "atrim=start=" + fmt("%.6f", -shift) +
+              ",asetpts=PTS-STARTPTS,";
+    af += "apad=whole_dur=" + fmt("%.6f", length) + ",atrim=end=" +
+          fmt("%.6f", length);
+    render({paths::binary_path("ffmpeg"), "-v", "error", "-y", "-i", s.path,
+            "-map", "0:a:0", "-vn", "-af", af, "-c:a", "flac"},
+           "flac", out, cancel, nullptr);
+}
+
+}  // namespace
+
+Grid grid_for(const Project &p) {
+    Grid g;
+    g.devices = devices(p);
+    const int n = static_cast<int>(g.devices.size());
+    g.tile_h = n <= 4 ? 540 : 360;
+    g.tile_w = p.height > 0
+                   ? static_cast<int>(std::lround(
+                         g.tile_h * static_cast<double>(p.width) /
+                         p.height / 2)) * 2
+                   : g.tile_h * 16 / 9;
+    g.cols = static_cast<int>(std::ceil(std::sqrt(std::max(n, 1))));
+    g.rows = (std::max(n, 1) + g.cols - 1) / g.cols;
+    return g;
+}
+
+ProxySet proxy_paths(const Project &p, const Grid &g,
+                     const std::string &project_dir) {
+    ProxySet set;
+    set.dir = (fs::path(project_dir) / "proxies").string();
+    const std::string tile = std::to_string(g.tile_w) + "x" +
+                             std::to_string(g.tile_h) + "@" + fps_text(p);
+    auto in_dir = [&](const std::string &name) {
+        return (fs::path(set.dir) / name).string();
+    };
+    for (const Source &s : p.sources)
+        set.video.push_back(
+            s.has_video
+                ? in_dir(s.id + "-" +
+                         hash_hex(file_key(s.path) + "|" + tile + "|" +
+                                  fmt("%.9f", s.rate)) +
+                         ".mkv")
+                : "");
+    if (const Source *master = p.source(p.master_audio))
+        set.audio = in_dir(
+            master->id + "-" +
+            hash_hex(file_key(master->path) + "|" +
+                     fmt("%.9f", master->rate) + "|" +
+                     fmt("%.6f", global_time(*master, 0.0)) + "|" +
+                     std::to_string(programme_frames(p)) + "@" +
+                     fps_text(p)) +
+            ".flac");
+    std::string safe = tile;
+    std::replace(safe.begin(), safe.end(), '/', '_');
+    set.black = in_dir("black-" + safe + ".mkv");
+    set.edl = in_dir("preview.edl");
+    return set;
+}
+
+void build_proxies(const Project &p, const Grid &g, const ProxySet &set,
+                   const Progress &progress,
+                   const std::atomic<bool> *cancel) {
+    fs::create_directories(set.dir);
+    struct Job {
+        const Source *source;
+        std::string out;
+        int frames;
+    };
+    std::vector<Job> jobs;
+    int total = 0;
+    for (size_t i = 0; i < p.sources.size(); i++) {
+        const Source &s = p.sources[i];
+        if (set.video[i].empty() || fs::exists(set.video[i]))
+            continue;
+        jobs.push_back({&s, set.video[i],
+                        static_cast<int>(s.duration / s.rate * p.fps())});
+        total += jobs.back().frames;
+    }
+    auto report = [&](int done, const std::string &label) {
+        if (progress)
+            progress(std::min(done, total), total, label);
+    };
+
+    if (!fs::exists(set.black)) {
+        report(0, "filler");
+        build_black(p, g, set.black, cancel);
+    }
+    const Source *master = p.source(p.master_audio);
+    if (master && !fs::exists(set.audio)) {
+        report(0, "audio");
+        build_audio(p, *master, set.audio, cancel);
+    }
+    int done = 0;
+    for (const Job &job : jobs) {
+        const std::string label =
+            fs::path(job.source->path).filename().string();
+        report(done, label);
+        build_video(p, g, *job.source, job.out, cancel,
+                    [&](int frame) { report(done + frame, label); });
+        done += job.frames;
+    }
+
+    const std::string tmp = set.edl + ".tmp";
+    std::ofstream(tmp, std::ios::binary | std::ios::trunc)
+        << edl_text(p, g, set);
+    fs::rename(tmp, set.edl);
+}
+
+std::string edl_text(const Project &p, const Grid &g, const ProxySet &set) {
+    const double fps = p.fps();
+    const int end = programme_frames(p);
+    std::string out = "# mpv EDL v0\n";
+    for (size_t d = 0; d < g.devices.size(); d++) {
+        if (d)
+            out += "!new_stream\n";
+        // This device's clips in programme order, as [first, last) frames.
+        struct Clip {
+            int first, last;
+            const std::string *path;
+        };
+        std::vector<Clip> clips;
+        for (size_t i = 0; i < p.sources.size(); i++) {
+            const Source &s = p.sources[i];
+            if (s.device != g.devices[d] || !s.has_video)
+                continue;
+            // One frame short of the end: a proxy can come out a frame
+            // shorter than its source, and an entry running past its
+            // file would pull everything after it earlier.
+            clips.push_back(
+                {static_cast<int>(std::lround(global_time(s, 0.0) * fps)),
+                 static_cast<int>(
+                     std::floor(global_time(s, s.duration) * fps)) - 1,
+                 &set.video[i]});
+        }
+        std::sort(clips.begin(), clips.end(),
+                  [](const Clip &a, const Clip &b) {
+                      return a.first < b.first;
+                  });
+        int pos = 0;
+        for (const Clip &c : clips) {
+            const int last = std::min(c.last, end);
+            // A clip that begins inside the programme gives up its first
+            // frame, so that it too can be entered a hair early.
+            const int first = c.first > pos ? c.first + 1 : pos;
+            if (last <= first)
+                continue;
+            out += filler(set.black, pos, first, fps);
+            const int into = first - c.first;  // clip frame shown first
+            out += entry(*c.path,
+                         first == 0 ? into / fps : into / fps - HAIR,
+                         edge(last, fps) - edge(first, fps));
+            pos = last;
+        }
+        // Past the end too, so the last frame is black, not frozen.
+        out += filler(set.black, pos,
+                      end + static_cast<int>(std::ceil(fps)), fps);
+    }
+    if (!set.audio.empty()) {
+        out += "!new_stream\n";
+        out += "%" + std::to_string(set.audio.size()) + "%" + set.audio +
+               "\n";
+    }
+    return out;
+}
+
+std::string lavfi_graph(const Grid &g, bool has_audio) {
+    const size_t n = g.devices.size();
+    std::string graph;
+    if (n == 1) {
+        graph = "[vid1]null[vo]";
+    } else {
+        std::string layout;
+        for (size_t i = 0; i < n; i++) {
+            graph += "[vid" + std::to_string(i + 1) + "]";
+            layout += (i ? "|" : "") +
+                      std::to_string((i % g.cols) * g.tile_w) + "_" +
+                      std::to_string((i / g.cols) * g.tile_h);
+        }
+        graph += "xstack=inputs=" + std::to_string(n) + ":layout=" + layout +
+                 ":fill=black[vo]";
+    }
+    if (has_audio)
+        graph += ";[aid1]anull[ao]";
+    return graph;
+}
+
+}  // namespace multicam

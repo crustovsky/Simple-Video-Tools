@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "project.h"
+#include "proxy.h"
 
 namespace {
 
@@ -19,6 +20,8 @@ const char *USAGE =
     "  multicam import PROJECT.multicam.json [DEVICE=]FILE...\n"
     "      Probe and sync the files and write a new project. Files in\n"
     "      separate folders are grouped by folder; DEVICE= overrides.\n"
+    "  multicam proxies PROJECT.multicam.json\n"
+    "      Build the preview proxies that are missing.\n"
     "  multicam show PROJECT.multicam.json\n";
 
 void print(const multicam::Project &p) {
@@ -45,6 +48,23 @@ void print(const multicam::Project &p) {
 int run(const std::vector<std::string> &args) {
     if (args.size() == 2 && args[0] == "show") {
         print(multicam::load(args[1]));
+        return 0;
+    }
+    if (args.size() == 2 && args[0] == "proxies") {
+        const multicam::Project p = multicam::load(args[1]);
+        const multicam::Grid g = multicam::grid_for(p);
+        const multicam::ProxySet set = multicam::proxy_paths(
+            p, g,
+            std::filesystem::absolute(args[1]).parent_path().string());
+        multicam::build_proxies(
+            p, g, set, [](int done, int total, const std::string &label) {
+                std::fprintf(stderr, "\rproxies %3d%%  %-40s",
+                             total ? done * 100 / total : 100,
+                             label.c_str());
+            });
+        std::fprintf(stderr, "\n");
+        std::printf("%s\n--lavfi-complex=%s\n", set.edl.c_str(),
+                    multicam::lavfi_graph(g, !set.audio.empty()).c_str());
         return 0;
     }
     if (args.size() >= 3 && args[0] == "import") {

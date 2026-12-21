@@ -117,6 +117,7 @@ target_compile_options(trimmer PRIVATE -Wall -Wextra)
 # Multicam's UI-free logic (sync, mapping, project file) and its CLI.
 add_library(multicam_core STATIC
   multicam/project.cpp
+  multicam/proxy.cpp
   multicam/sync.cpp
 )
 target_include_directories(multicam_core PUBLIC multicam)
@@ -147,10 +148,11 @@ target_link_libraries(trimmer_tests PRIVATE trimmer_core Catch2::Catch2WithMain)
 target_compile_options(trimmer_tests PRIVATE -Wall -Wextra)
 add_test(NAME trimmer_tests COMMAND trimmer_tests)
 
-# Multicam: pure logic, plus sync against ffmpeg-generated audio (those
-# cases skip when ffmpeg is missing).
+# Multicam: pure logic, plus sync and the preview grid against real
+# ffmpeg and mpv (those cases skip when the binaries are missing).
 add_executable(multicam_tests
   tests/test_multicam_project.cpp
+  tests/test_multicam_proxy.cpp
   tests/test_multicam_sync.cpp
 )
 target_link_libraries(multicam_tests PRIVATE multicam_core
