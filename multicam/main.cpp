@@ -1,0 +1,88 @@
+// multicam: sync several recordings of one event and cut between them.
+//
+// Command line only for now (import + sync); the editor UI comes with
+// the grid preview.
+
+#include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "project.h"
+
+namespace {
+
+const char *USAGE =
+    "usage:\n"
+    "  multicam import PROJECT.multicam.json [DEVICE=]FILE...\n"
+    "      Probe and sync the files and write a new project. Files in\n"
+    "      separate folders are grouped by folder; DEVICE= overrides.\n"
+    "  multicam show PROJECT.multicam.json\n";
+
+void print(const multicam::Project &p) {
+    std::printf("output  %dx%d @ %d/%d fps, main %s, master audio %s\n",
+                p.width, p.height, p.fps_num, p.fps_den,
+                p.main_device.c_str(),
+                p.master_audio.empty() ? "(none)" : p.master_audio.c_str());
+    std::printf("length  %d frames, %zu cut(s)\n", programme_frames(p),
+                p.cuts.size());
+    std::printf("%-20s %-12s %12s %12s %8s\n", "source", "device",
+                "offset s", "rate ppm", "conf");
+    for (const multicam::Source &s : p.sources) {
+        const bool ref = s.id == p.sync_reference;
+        std::printf("%-20s %-12s %12.4f %+12.1f %8.1f%s\n", s.id.c_str(),
+                    s.device.c_str(), s.offset, (s.rate - 1.0) * 1e6,
+                    s.confidence,
+                    ref ? "  reference"
+                        : s.confidence < sync::MIN_CONFIDENCE
+                              ? "  CHECK: low confidence"
+                              : "");
+    }
+}
+
+int run(const std::vector<std::string> &args) {
+    if (args.size() == 2 && args[0] == "show") {
+        print(multicam::load(args[1]));
+        return 0;
+    }
+    if (args.size() >= 3 && args[0] == "import") {
+        if (std::filesystem::exists(args[1])) {
+            std::fprintf(stderr, "%s already exists\n", args[1].c_str());
+            return 1;
+        }
+        std::vector<std::pair<std::string, std::string>> inputs;
+        for (size_t i = 2; i < args.size(); i++) {
+            const std::string &arg = args[i];
+            const size_t eq = arg.find('=');
+            // A real file named "a=b.mp4" wins over the DEVICE= reading.
+            if (eq == std::string::npos || std::filesystem::exists(arg))
+                inputs.emplace_back("", arg);
+            else
+                inputs.emplace_back(arg.substr(0, eq), arg.substr(eq + 1));
+        }
+        multicam::Project p = multicam::import_sources(inputs);
+        multicam::sync_sources(
+            p, [](int done, int total, const std::string &label) {
+                std::fprintf(stderr, "sync %d/%d  %s\n", done + 1, total,
+                             label.c_str());
+            });
+        multicam::save(p, args[1]);
+        print(p);
+        return 0;
+    }
+    std::fputs(USAGE, stderr);
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    try {
+        return run({argv + 1, argv + argc});
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "multicam: %s\n", e.what());
+        return 1;
+    }
+}

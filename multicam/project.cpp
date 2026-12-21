@@ -1,0 +1,460 @@
+#include "project.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+
+#include <nlohmann/json.hpp>
+
+#include "paths.h"
+#include "subprocess.h"
+
+namespace multicam {
+
+namespace fs = std::filesystem;
+using json = nlohmann::ordered_json;
+
+namespace {
+
+// "30000/1001" or "25" into a fraction; false for "0/0", "N/A" and junk.
+bool parse_fraction(const std::string &text, int &num, int &den) {
+    try {
+        size_t slash = text.find('/');
+        int n = std::stoi(text.substr(0, slash));
+        int d = slash == std::string::npos ? 1
+                                           : std::stoi(text.substr(slash + 1));
+        if (n <= 0 || d <= 0)
+            return false;
+        num = n;
+        den = d;
+        return true;
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+// ffprobe prints numbers as strings, and "N/A" where it has none.
+double number(const json &obj, const char *key) {
+    if (!obj.contains(key))
+        return 0.0;
+    const json &v = obj[key];
+    if (v.is_number())
+        return v.get<double>();
+    try {
+        return std::stod(v.get<std::string>());
+    } catch (const std::exception &) {
+        return 0.0;
+    }
+}
+
+double snap_to_frame(double t, double fps) {
+    return std::round(t * fps) / fps;
+}
+
+bool is_main_clock_candidate(const Project &p, const Source &s,
+                             const std::map<std::string, sync::Alignment> &found) {
+    if (s.device != p.main_device)
+        return false;
+    if (s.id == p.sync_reference)
+        return true;
+    auto it = found.find(s.id);
+    return it != found.end() &&
+           it->second.confidence >= sync::MIN_CONFIDENCE;
+}
+
+}  // namespace
+
+const Source *Project::source(const std::string &id) const {
+    for (const Source &s : sources)
+        if (s.id == id)
+            return &s;
+    return nullptr;
+}
+
+double source_time(const Source &s, double t) {
+    return (t - s.offset) * s.rate + s.nudge;
+}
+
+double global_time(const Source &s, double source_t) {
+    return (source_t - s.nudge) / s.rate + s.offset;
+}
+
+std::vector<std::string> devices(const Project &p) {
+    std::vector<std::string> out;
+    for (const Source &s : p.sources)
+        if (s.has_video &&
+            std::find(out.begin(), out.end(), s.device) == out.end())
+            out.push_back(s.device);
+    return out;
+}
+
+int programme_frames(const Project &p) {
+    double end = 0.0;
+    if (const Source *master = p.source(p.master_audio))
+        end = global_time(*master, master->duration);
+    else
+        for (const Source &s : p.sources)
+            end = std::max(end, global_time(s, s.duration));
+    return std::max(0, static_cast<int>(std::floor(end * p.fps() + 1e-6)));
+}
+
+const Source *coverage(const Project &p, const std::string &device,
+                       int frame) {
+    const double t = frame / p.fps();
+    for (const Source &s : p.sources) {
+        if (s.device != device || !s.has_video)
+            continue;
+        const double st = source_time(s, t);
+        if (st > -1e-6 && st < s.duration - 1e-6)
+            return &s;
+    }
+    return nullptr;
+}
+
+// --- import -------------------------------------------------------------
+
+Source probe_source(const std::string &path) {
+    subprocess::RunResult r = subprocess::run({
+        paths::binary_path("ffprobe"), "-v", "error", "-show_entries",
+        "format=duration,start_time:"
+        "stream=codec_type,r_frame_rate,width,height:"
+        "stream_disposition=attached_pic:stream_side_data=rotation",
+        "-of", "json", path});
+    if (r.status != 0)
+        throw std::runtime_error("ffprobe failed for " + path + ":\n" +
+                                 r.err);
+    const json data = json::parse(r.out);
+    const json format = data.value("format", json::object());
+
+    Source s;
+    s.path = fs::absolute(path).lexically_normal().string();
+    s.duration = number(format, "duration");
+    s.start_time = number(format, "start_time");
+    for (const json &st : data.value("streams", json::array())) {
+        const std::string type = st.value("codec_type", "");
+        if (type == "audio") {
+            s.has_audio = true;
+        } else if (type == "video" && !s.has_video) {
+            // Cover art is a "video" stream too.
+            if (st.value("disposition", json::object())
+                    .value("attached_pic", 0))
+                continue;
+            s.has_video = true;
+            parse_fraction(st.value("r_frame_rate", ""), s.fps_num,
+                           s.fps_den);
+            s.width = st.value("width", 0);
+            s.height = st.value("height", 0);
+            for (const json &sd : st.value("side_data_list", json::array()))
+                if (sd.contains("rotation") &&
+                    std::lround(std::abs(number(sd, "rotation"))) % 180 ==
+                        90)
+                    std::swap(s.width, s.height);
+        }
+    }
+    if (!s.has_video && !s.has_audio)
+        throw std::runtime_error("No video or audio in " + path);
+    if (s.duration <= 0.0)
+        throw std::runtime_error("Unknown duration for " + path);
+    return s;
+}
+
+Project import_sources(
+    const std::vector<std::pair<std::string, std::string>> &inputs) {
+    Project p;
+    std::set<std::string> folders;
+    for (const auto &[device, path] : inputs) {
+        Source s = probe_source(path);
+        s.device = device;
+        folders.insert(fs::path(s.path).parent_path().string());
+        p.sources.push_back(std::move(s));
+    }
+    std::set<std::string> ids;
+    for (Source &s : p.sources) {
+        const fs::path file(s.path);
+        if (s.device.empty())
+            s.device = folders.size() > 1
+                           ? file.parent_path().filename().string()
+                           : file.stem().string();
+        s.id = file.stem().string();
+        for (int n = 2; !ids.insert(s.id).second; n++)
+            s.id = file.stem().string() + "-" + std::to_string(n);
+    }
+
+    std::map<std::string, double> footage;
+    for (const Source &s : p.sources)
+        if (s.has_video)
+            footage[s.device] += s.duration;
+    if (footage.empty())
+        throw std::runtime_error("None of the files has video.");
+    p.main_device = std::max_element(footage.begin(), footage.end(),
+                                     [](const auto &a, const auto &b) {
+                                         return a.second < b.second;
+                                     })
+                        ->first;
+
+    const Source *main = nullptr, *recorder = nullptr, *longest = nullptr;
+    for (const Source &s : p.sources) {
+        if (s.device == p.main_device && s.has_video &&
+            (!main || s.duration > main->duration))
+            main = &s;
+        if (!s.has_audio)
+            continue;
+        if (!s.has_video && (!recorder || s.duration > recorder->duration))
+            recorder = &s;
+        if (!longest || s.duration > longest->duration)
+            longest = &s;
+    }
+    if (main->fps_num <= 0)
+        throw std::runtime_error("Unknown frame rate for " + main->path);
+    p.fps_num = main->fps_num;
+    p.fps_den = main->fps_den;
+    p.width = main->width;
+    p.height = main->height;
+    if (const Source *master = recorder ? recorder : longest)
+        p.master_audio = master->id;
+    p.sync_reference = p.master_audio;
+    p.cuts = {{0, p.main_device}};
+    return p;
+}
+
+void place_on_timeline(Project &p,
+                       const std::map<std::string, sync::Alignment> &found) {
+    // The clock: the main camera's longest clip that actually synced. If
+    // none did, fall back to the reference's own clock.
+    const Source *clock = nullptr;
+    for (const Source &s : p.sources)
+        if (is_main_clock_candidate(p, s, found) &&
+            (!clock || s.duration > clock->duration))
+            clock = &s;
+    sync::Alignment base;  // the clock source against the reference
+    if (clock && clock->id != p.sync_reference)
+        base = found.at(clock->id);
+
+    // Against the reference: src = (ref_t - a) * r. With the clock source
+    // at src = g (rate 1), ref_t = base.offset + g / base.rate, so
+    // src = (g - (a - base.offset) * base.rate) * (r / base.rate).
+    for (Source &s : p.sources) {
+        sync::Alignment a;
+        if (auto it = found.find(s.id); it != found.end())
+            a = it->second;
+        s.offset = (a.offset - base.offset) * base.rate;
+        s.rate = a.rate / base.rate;
+        s.confidence = a.confidence;
+    }
+
+    // Programme start at 0...
+    double start = 0.0;
+    if (const Source *master = p.source(p.master_audio)) {
+        start = master->offset;
+    } else {
+        start = p.sources.empty() ? 0.0 : p.sources.front().offset;
+        for (const Source &s : p.sources)
+            start = std::min(start, s.offset);
+    }
+    // ...moved by up to half a frame so the clock source lands on the
+    // frame grid without disturbing anyone's sync to it.
+    double shift = -start;
+    if (clock)
+        shift = snap_to_frame(clock->offset - start, p.fps()) -
+                clock->offset;
+    for (Source &s : p.sources)
+        s.offset += shift;
+
+    // The main camera's other clips share its clock, and must sit on the
+    // grid too (at the cost of up to half a frame of sync each).
+    for (Source &s : p.sources)
+        if (s.device == p.main_device) {
+            s.rate = 1.0;
+            s.offset = snap_to_frame(s.offset, p.fps());
+        }
+}
+
+void sync_sources(Project &p, const Progress &progress,
+                  const std::atomic<bool> *cancel) {
+    std::map<std::string, sync::Alignment> found;
+    const Source *ref = p.source(p.sync_reference);
+    if (ref) {
+        std::vector<const Source *> others;
+        for (const Source &s : p.sources)
+            if (s.has_audio && s.id != ref->id)
+                others.push_back(&s);
+        const int total = static_cast<int>(others.size()) + 1;
+        auto report = [&](int done, const Source &s) {
+            if (progress)
+                progress(done, total, fs::path(s.path).filename().string());
+        };
+        report(0, *ref);
+        const std::vector<float> ref_pcm =
+            sync::decode_audio(ref->path, ref->start_time, cancel);
+        for (size_t i = 0; i < others.size(); i++) {
+            const Source &s = *others[i];
+            report(static_cast<int>(i) + 1, s);
+            found[s.id] = sync::align(
+                ref_pcm, sync::decode_audio(s.path, s.start_time, cancel),
+                cancel);
+        }
+    }
+    place_on_timeline(p, found);
+}
+
+// --- project file -------------------------------------------------------
+
+std::string to_json(const Project &p, const std::string &dir) {
+    json sources = json::array();
+    for (const Source &s : p.sources) {
+        sources.push_back({
+            {"id", s.id},
+            {"device", s.device},
+            {"path", fs::path(s.path).lexically_proximate(dir).string()},
+            {"probe",
+             {{"has_video", s.has_video},
+              {"has_audio", s.has_audio},
+              {"duration", s.duration},
+              {"start_time", s.start_time},
+              {"fps", std::to_string(s.fps_num) + "/" +
+                          std::to_string(s.fps_den)},
+              {"width", s.width},
+              {"height", s.height}}},
+            {"offset", s.offset},
+            {"rate", s.rate},
+            {"confidence", s.confidence},
+            {"nudge", s.nudge},
+        });
+    }
+    json cuts = json::array();
+    for (const Cut &c : p.cuts)
+        cuts.push_back({{"frame", c.frame}, {"angle", c.angle}});
+    json doc = {
+        {"version", SCHEMA_VERSION},
+        {"output",
+         {{"fps",
+           std::to_string(p.fps_num) + "/" + std::to_string(p.fps_den)},
+          {"width", p.width},
+          {"height", p.height},
+          {"main_device", p.main_device}}},
+        {"master_audio", p.master_audio},
+        {"sync_reference", p.sync_reference},
+        {"sources", sources},
+        {"cuts", cuts},
+    };
+    return doc.dump(2) + "\n";
+}
+
+Project from_json(const std::string &text, const std::string &dir) {
+    json doc;
+    try {
+        doc = json::parse(text);
+    } catch (const json::exception &e) {
+        throw std::runtime_error(std::string("Not a multicam project: ") +
+                                 e.what());
+    }
+    try {
+        if (doc.at("version").get<int>() != SCHEMA_VERSION)
+            throw std::runtime_error(
+                "Unsupported multicam project version " +
+                doc.at("version").dump());
+        Project p;
+        const json &out = doc.at("output");
+        if (!parse_fraction(out.at("fps").get<std::string>(), p.fps_num,
+                            p.fps_den))
+            throw std::runtime_error("Bad output fps in project");
+        p.width = out.at("width").get<int>();
+        p.height = out.at("height").get<int>();
+        p.main_device = out.at("main_device").get<std::string>();
+        p.master_audio = doc.at("master_audio").get<std::string>();
+        p.sync_reference = doc.at("sync_reference").get<std::string>();
+
+        std::set<std::string> ids, video_devices;
+        for (const json &j : doc.at("sources")) {
+            Source s;
+            s.id = j.at("id").get<std::string>();
+            s.device = j.at("device").get<std::string>();
+            s.path = (fs::path(dir) / j.at("path").get<std::string>())
+                         .lexically_normal()
+                         .string();
+            const json &probe = j.at("probe");
+            s.has_video = probe.at("has_video").get<bool>();
+            s.has_audio = probe.at("has_audio").get<bool>();
+            s.duration = probe.at("duration").get<double>();
+            s.start_time = probe.at("start_time").get<double>();
+            parse_fraction(probe.at("fps").get<std::string>(), s.fps_num,
+                           s.fps_den);
+            s.width = probe.at("width").get<int>();
+            s.height = probe.at("height").get<int>();
+            s.offset = j.at("offset").get<double>();
+            s.rate = j.at("rate").get<double>();
+            s.confidence = j.at("confidence").get<double>();
+            s.nudge = j.at("nudge").get<double>();
+            if (!ids.insert(s.id).second)
+                throw std::runtime_error("Duplicate source id " + s.id);
+            if (s.rate <= 0.0 || s.duration <= 0.0)
+                throw std::runtime_error("Bad rate or duration for " + s.id);
+            if (s.has_video)
+                video_devices.insert(s.device);
+            p.sources.push_back(std::move(s));
+        }
+        for (const std::string *id : {&p.master_audio, &p.sync_reference})
+            if (!id->empty() && !ids.count(*id))
+                throw std::runtime_error("Unknown source " + *id);
+        if (!video_devices.count(p.main_device))
+            throw std::runtime_error("Unknown main device " + p.main_device);
+
+        for (const json &j : doc.at("cuts")) {
+            Cut c{j.at("frame").get<int>(), j.at("angle").get<std::string>()};
+            if (!video_devices.count(c.angle))
+                throw std::runtime_error("Cut to unknown angle " + c.angle);
+            if (p.cuts.empty() ? c.frame != 0
+                               : c.frame <= p.cuts.back().frame)
+                throw std::runtime_error(
+                    "Cuts must start at frame 0 and strictly increase");
+            p.cuts.push_back(std::move(c));
+        }
+        if (p.cuts.empty())
+            throw std::runtime_error("Project has no cuts");
+        return p;
+    } catch (const json::exception &e) {
+        throw std::runtime_error(std::string("Bad multicam project: ") +
+                                 e.what());
+    }
+}
+
+void save(const Project &p, const std::string &path) {
+    const std::string dir =
+        fs::absolute(path).lexically_normal().parent_path().string();
+    // Temp file + rename, so a full disk or a crash can't leave a
+    // truncated project behind.
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << to_json(p, dir);
+        f.flush();
+        if (f.fail()) {
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            throw std::runtime_error("Cannot write " + path);
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        throw std::runtime_error("Cannot write " + path);
+    }
+}
+
+Project load(const std::string &path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f)
+        throw std::runtime_error("Cannot read " + path);
+    std::ostringstream text;
+    text << f.rdbuf();
+    return from_json(
+        text.str(),
+        fs::absolute(path).lexically_normal().parent_path().string());
+}
+
+}  // namespace multicam
