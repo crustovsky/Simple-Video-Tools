@@ -39,10 +39,23 @@ std::vector<Piece> plan_pieces(const Project &p);
 //
 // More than `join_limit` parts are laid end to end in one file before
 // the join (see join_inputs in export.cpp); tests lower it.
+// `first` and `last` export only frames [first, last) of the programme
+// (last < 0: to the end), for a quick look at one stretch.
 void export_programme(const Project &p, const std::string &project_dir,
                       const std::string &out_path,
                       const Progress &progress = nullptr,
                       const std::atomic<bool> *cancel = nullptr,
-                      size_t join_limit = 200);
+                      size_t join_limit = 200, int first = 0, int last = -1);
+
+// Why the main camera's picture is encoded anew in an export instead of
+// copied, leaving looks and turns aside; empty when it can be copied.
+// Reads the start of its longest clip (a second or so).
+std::string main_copy_blocker(const Project &p,
+                              const std::atomic<bool> *cancel = nullptr);
+
+// Re-encoded pieces are rendered in stretches of this many programme
+// frames at most, each its own cached part, so that moving a cut renders
+// again only the stretches next to it.
+inline constexpr int RENDER_CHUNK = 750;
 
 }  // namespace multicam

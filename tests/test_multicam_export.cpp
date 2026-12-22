@@ -181,7 +181,9 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
         }
         return out;
     };
-    auto check_video = [&](const Project &p, const std::string &video) {
+    // Frames [first, first + count) of the programme, as exported.
+    auto check_video = [&](const Project &p, const std::string &video,
+                           int first = 0, int count = 100) {
         // Decodes without a complaint, and has exactly the programme's
         // frames at its rate, with the master audio alongside.
         const subprocess::RunResult decode = subprocess::run(
@@ -194,7 +196,7 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
         const std::string duration =
             run({ffprobe, "-v", "error", "-show_entries",
                  "format=duration", "-of", "csv=p=0", video});
-        CHECK(std::abs(std::stod(duration) - 4.0) < 0.03);
+        CHECK(std::abs(std::stod(duration) - count / 25.0) < 0.03);
 
         // Presentation times are one frame apart from start to end: no
         // part overlaps its neighbour or leaves a hole.
@@ -207,9 +209,9 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
             if (!line.empty())
                 pts.push_back(std::stod(line));
         std::sort(pts.begin(), pts.end());
-        REQUIRE(pts.size() == 100);
+        REQUIRE(static_cast<int>(pts.size()) == count);
         int uneven = 0;
-        for (int n = 0; n < 100; n++)
+        for (int n = 0; n < count; n++)
             uneven += std::abs(pts[n] - pts[0] - n / 25.0) > 0.001;
         CHECK(uneven == 0);
         // The picture starts with the audio, not a reorder delay later.
@@ -219,10 +221,10 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
                    video}) == "0.000000\n");
 
         const std::vector<double> bar = bars(video);
-        REQUIRE(bar.size() == 100);
+        REQUIRE(static_cast<int>(bar.size()) == count);
         int wrong = 0;
-        for (int n = 0; n < 100; n++) {
-            const Want w = want(p, n);
+        for (int n = 0; n < count; n++) {
+            const Want w = want(p, first + n);
             bool ok;
             if (w.frame < 0) {
                 ok = bar[n] < 0;
@@ -238,7 +240,7 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
             }
             if (!ok) {
                 wrong++;
-                UNSCOPED_INFO("frame " << n << ": bar at " << bar[n]
+                UNSCOPED_INFO("frame " << first + n << ": bar at " << bar[n]
                                        << ", want " << w.angle << " "
                                        << w.frame);
             }
@@ -305,6 +307,30 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
     multicam::export_programme(p, dir.string(), out4);
     check_video(p, out4);
     p.sources[4].rate = 1.0;
+
+    // A stretch on its own: those frames and no others, from the parts
+    // the whole export left behind where they are the same.
+    const std::string out5 = (dir / "out5.mp4").string();
+    multicam::export_programme(p, dir.string(), out5, nullptr, nullptr, 200,
+                               18, 63);
+    check_video(p, out5, 18, 45);
+    CHECK_THROWS(multicam::export_programme(p, dir.string(), out5, nullptr,
+                                            nullptr, 200, 40, 40));
+
+    // A main camera that records open GOPs (many do) cannot be copied:
+    // its pieces are encoded like any other angle's, and are right.
+    CHECK(multicam::main_copy_blocker(p) == "");
+    run({ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+         "color=c=black:s=320x180:r=25,"
+         "geq=lum='if(between(X,3*N,3*N+2),235,16)':cb=128:cr=128",
+         "-frames:v", "90", "-c:v", "libx264", "-crf", "12", "-g", "10",
+         "-keyint_min", "10", "-sc_threshold", "0", "-bf", "2",
+         "-x264-params", "open-gop=1", "-pix_fmt", "yuv420p",
+         (dir / "a.mp4").string()});
+    CHECK(multicam::main_copy_blocker(p) != "");
+    const std::string out6 = (dir / "out6.mp4").string();
+    multicam::export_programme(p, dir.string(), out6);
+    check_video(p, out6);
 
     // Refusals leave nothing behind.
     CHECK_THROWS(multicam::export_programme(
@@ -401,4 +427,64 @@ TEST_CASE("export puts the master audio where the sync says") {
         CHECK(found[1] ==
               Catch::Approx(multicam::global_time(master, 2.5)).margin(0.003));
     }
+}
+
+TEST_CASE("a long piece is rendered in stretches that survive a moved cut") {
+    std::string ffmpeg;
+    try {
+        ffmpeg = paths::binary_path("ffmpeg");
+    } catch (const std::exception &) {
+        SKIP_UNLESS_REQUIRED("ffmpeg not found");
+    }
+    const support::TmpDir tmp("multicam-export-chunk-test");
+    const fs::path &dir = tmp.path;
+    auto make = [&](const std::string &name) {
+        const subprocess::RunResult r = subprocess::run(
+            {ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+             "testsrc=s=160x90:r=25", "-f", "lavfi", "-i", "sine=f=300",
+             "-frames:v", "2000", "-shortest", "-c:v", "libx264", "-preset",
+             "ultrafast", "-g", "25", "-x264-params", "open-gop=1", "-bf",
+             "2", "-pix_fmt", "yuv420p", "-c:a", "aac",
+             (dir / name).string()});
+        if (r.status != 0)
+            SKIP_UNLESS_REQUIRED("could not make a test clip: " + r.err);
+    };
+    make("a.mp4");
+    make("b.mp4");
+    Project p = multicam::import_sources({
+        {"A", (dir / "a.mp4").string()},
+        {"B", (dir / "b.mp4").string()},
+    });
+    p.main_device = "A";
+    p.cuts = {{0, "A"}, {1000, "B"}};
+    auto parts = [&] {
+        std::set<std::string> names;
+        for (const auto &e : fs::directory_iterator(dir / "proxies/render"))
+            if (e.path().extension() == ".ts")
+                names.insert(e.path().filename().string());
+        return names;
+    };
+    const std::string out = (dir / "out.mp4").string();
+    multicam::export_programme(p, dir.string(), out);
+    // 2000 frames in stretches of 750, broken at the cut too:
+    // 0-750, 750-1000 | 1000-1500, 1500-2000.
+    const std::set<std::string> before = parts();
+    CHECK(before.size() == 4);
+    const subprocess::RunResult count = subprocess::run(
+        {paths::binary_path("ffprobe"), "-v", "error", "-count_packets",
+         "-select_streams", "v", "-show_entries", "stream=nb_read_packets",
+         "-of", "csv=p=0", out});
+    CHECK(count.out == "2000\n");
+
+    // The cut moved: only the two stretches that touch it are rendered
+    // (750-900 and 900-1500); the other two are found again. The two
+    // no longer used stay for now (an undo may want them).
+    p.cuts[1].frame = 900;
+    multicam::export_programme(p, dir.string(), out);
+    const std::set<std::string> after = parts();
+    int kept = 0;
+    for (const std::string &name : before)
+        kept += after.contains(name);
+    CHECK(kept == 4);
+    CHECK(after.size() == 6);
 }
