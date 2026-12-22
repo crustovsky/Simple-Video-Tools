@@ -121,10 +121,25 @@ Source probe_source(const std::string &path);
 // Each input is {device, path}; an empty device is derived: the parent
 // folder's name when the files come from several folders (one folder
 // per camera), otherwise the file's own name. The main device is the
-// video device with the most footage; the master audio is the longest
-// audio-only source, or else the longest source with audio.
+// video device with the most footage (a landscape one with at least
+// half as much is preferred to an upright one); the master audio is the
+// longest audio-only source, or else the longest source with audio.
+// These are guesses: choose_roles overrides them.
 Project import_sources(
     const std::vector<std::pair<std::string, std::string>> &inputs);
+
+// The guess at the main camera: the video device with the most footage,
+// unless that one is upright and a landscape one has at least half as
+// much. Throws when nothing has video.
+std::string guess_main_device(const Project &p);
+
+// Make `main_device` the main camera (its longest clip sets the output's
+// frame rate and size) and `master_audio` (a source id; empty for none)
+// the master audio and the sync reference. Before syncing only: it
+// resets the cuts, and offsets are relative to the reference. Throws
+// on a camera or recording that is not there.
+void choose_roles(Project &p, const std::string &main_device,
+                  const std::string &master_audio);
 
 using Progress =
     std::function<void(int done, int total, const std::string &label)>;
@@ -154,7 +169,9 @@ std::vector<std::string> add_sources(
 Project create_project(
     const std::vector<std::pair<std::string, std::string>> &inputs,
     const std::string &project_path, const Progress &progress = nullptr,
-    const std::atomic<bool> *cancel = nullptr, bool replace = false);
+    const std::atomic<bool> *cancel = nullptr, bool replace = false,
+    const std::string &main_device = "",
+    const std::string &master_audio = "");
 
 // The pure half of sync_sources: turn alignments against the reference
 // (keyed by source id; the reference itself needs no entry) into

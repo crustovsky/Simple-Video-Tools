@@ -198,3 +198,59 @@ TEST_CASE("a broken project file fails loudly") {
                         std::runtime_error);
     }
 }
+
+TEST_CASE("the main camera guess prefers a camera to a long upright clip") {
+    Project p;
+    Source cam = video("c1", "camera", 600);
+    cam.width = 1920;
+    cam.height = 1080;
+    Source phone = video("p1", "phone", 1000);
+    phone.width = 1080;
+    phone.height = 1920;
+    p.sources = {cam, phone};
+    // The phone ran longer, but the camera has more than half as much.
+    CHECK(multicam::guess_main_device(p) == "camera");
+    // A camera that only caught a few minutes does not win.
+    p.sources[0].duration = 300;
+    CHECK(multicam::guess_main_device(p) == "phone");
+    // Among landscape devices, simply the most footage.
+    p.sources[1].width = 1920;
+    p.sources[1].height = 1080;
+    p.sources[0].duration = 900;
+    CHECK(multicam::guess_main_device(p) == "phone");
+    p.sources.clear();
+    CHECK_THROWS(multicam::guess_main_device(p));
+}
+
+TEST_CASE("choosing the main camera and the sound sets what follows") {
+    Project p;
+    Source cam = video("c1", "camera", 600);
+    cam.width = 1920;
+    cam.height = 1080;
+    cam.fps_num = 25;
+    cam.has_audio = true;
+    Source phone = video("p1", "phone", 300);
+    phone.width = 1080;
+    phone.height = 1920;
+    phone.fps_num = 30;
+    phone.has_audio = true;
+    Source mute = video("m1", "mute", 100);
+    mute.has_audio = false;
+    p.sources = {cam, phone, mute};
+    multicam::choose_roles(p, "phone", "c1");
+    CHECK(p.main_device == "phone");
+    CHECK(p.fps_num == 30);
+    CHECK(p.width == 1080);
+    CHECK(p.height == 1920);
+    CHECK(p.master_audio == "c1");
+    CHECK(p.sync_reference == "c1");
+    CHECK(p.cuts == std::vector<multicam::Cut>{{0, "phone"}});
+    // No sound at all is allowed; a camera or a recording that is not
+    // there, or one without sound as the sound, is not.
+    multicam::choose_roles(p, "camera", "");
+    CHECK(p.master_audio.empty());
+    CHECK_THROWS(multicam::choose_roles(p, "nobody", "c1"));
+    CHECK_THROWS(multicam::choose_roles(p, "camera", "nothing"));
+    CHECK_THROWS(multicam::choose_roles(p, "camera", "m1"));
+    CHECK(p.main_device == "camera");
+}

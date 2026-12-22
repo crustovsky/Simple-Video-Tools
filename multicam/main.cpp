@@ -26,9 +26,13 @@ const char *USAGE =
     "      Open the editor.\n"
     "  multicam PROJECT.multicam.json --smoke OUT.ppm [\"KEYS\"]\n"
     "      Self-test: run hidden, optionally press KEYS, save a screenshot.\n"
-    "  multicam import PROJECT.multicam.json [DEVICE=]FILE...\n"
+    "  multicam import PROJECT.multicam.json [--main DEVICE] [--audio ID]\n"
+    "                  [DEVICE=]FILE...\n"
     "      Probe and sync the files and write a new project. Files in\n"
     "      separate folders are grouped by folder; DEVICE= overrides.\n"
+    "      The main camera and the master audio are guessed (see what\n"
+    "      was picked in the output); --main and --audio say otherwise,\n"
+    "      --audio by a file's name without its extension.\n"
     "  multicam add PROJECT.multicam.json [DEVICE=]FILE...\n"
     "      Sync more recordings into a project that is already being\n"
     "      edited. Cuts, nudges and everything already placed stay.\n"
@@ -71,7 +75,13 @@ int run_windowed(const std::string &project_or_empty) {
         const std::string project = project_or_empty.empty()
                                         ? multicam::run_launcher("")
                                         : project_or_empty;
-        return project.empty() ? 0 : multicam::run_app(project, "", "");
+        if (project.empty())
+            return 0;
+        int code;
+        do
+            code = multicam::run_app(project, "", "");
+        while (code == multicam::REOPEN);
+        return code;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "multicam: %s\n", e.what());
         try {
@@ -153,8 +163,14 @@ int run(const std::vector<std::string> &args) {
     }
     if (args.size() >= 3 && (args[0] == "import" || args[0] == "add")) {
         std::vector<std::pair<std::string, std::string>> inputs;
+        std::string main_device, master_audio;
         for (size_t i = 2; i < args.size(); i++) {
             const std::string &arg = args[i];
+            if ((arg == "--main" || arg == "--audio") &&
+                i + 1 < args.size() && args[0] == "import") {
+                (arg == "--main" ? main_device : master_audio) = args[++i];
+                continue;
+            }
             const size_t eq = arg.find('=');
             // A real file named "a=b.mp4" wins over the DEVICE= reading.
             if (eq == std::string::npos || std::filesystem::exists(arg))
@@ -180,8 +196,9 @@ int run(const std::vector<std::string> &args) {
                             : "");
             return 0;
         }
-        const multicam::Project p =
-            multicam::create_project(inputs, args[1], progress);
+        const multicam::Project p = multicam::create_project(
+            inputs, args[1], progress, nullptr, false, main_device,
+            master_audio);
         print(p);
         return 0;
     }

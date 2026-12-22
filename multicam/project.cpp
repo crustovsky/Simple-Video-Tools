@@ -236,23 +236,10 @@ Project import_sources(
             s.id = file.stem().string() + "-" + std::to_string(n);
     }
 
-    std::map<std::string, double> footage;
-    for (const Source &s : p.sources)
-        if (s.has_video)
-            footage[s.device] += s.duration;
-    if (footage.empty())
-        throw std::runtime_error("None of the files has video.");
-    p.main_device = std::max_element(footage.begin(), footage.end(),
-                                     [](const auto &a, const auto &b) {
-                                         return a.second < b.second;
-                                     })
-                        ->first;
-
-    const Source *main = nullptr, *recorder = nullptr, *longest = nullptr;
+    // The master audio: a recorder's file if there is one (the longest),
+    // else the longest file with sound.
+    const Source *recorder = nullptr, *longest = nullptr;
     for (const Source &s : p.sources) {
-        if (s.device == p.main_device && s.has_video &&
-            (!main || s.duration > main->duration))
-            main = &s;
         if (!s.has_audio)
             continue;
         if (!s.has_video && (!recorder || s.duration > recorder->duration))
@@ -260,17 +247,62 @@ Project import_sources(
         if (!longest || s.duration > longest->duration)
             longest = &s;
     }
+    const Source *master = recorder ? recorder : longest;
+    choose_roles(p, guess_main_device(p), master ? master->id : "");
+    return p;
+}
+
+std::string guess_main_device(const Project &p) {
+    // The one with the most footage, but an upright phone left running
+    // all evening does not win over a camera that has at least half as
+    // much.
+    std::map<std::string, double> footage, landscape;
+    for (const Source &s : p.sources)
+        if (s.has_video) {
+            footage[s.device] += s.duration;
+            if (s.width >= s.height)
+                landscape[s.device] += s.duration;
+        }
+    if (footage.empty())
+        throw std::runtime_error("None of the files has video.");
+    auto most = [](const std::map<std::string, double> &of) {
+        return std::max_element(of.begin(), of.end(),
+                                [](const auto &a, const auto &b) {
+                                    return a.second < b.second;
+                                });
+    };
+    if (!landscape.empty() &&
+        most(landscape)->second >= 0.5 * most(footage)->second)
+        return most(landscape)->first;
+    return most(footage)->first;
+}
+
+void choose_roles(Project &p, const std::string &main_device,
+                  const std::string &master_audio) {
+    const Source *main = nullptr;
+    for (const Source &s : p.sources)
+        if (s.device == main_device && s.has_video &&
+            (!main || s.duration > main->duration))
+            main = &s;
+    if (!main)
+        throw std::runtime_error("No camera named '" + main_device +
+                                 "' among the recordings.");
     if (main->fps_num <= 0)
         throw std::runtime_error("Unknown frame rate for " + main->path);
+    if (!master_audio.empty()) {
+        const Source *master = p.source(master_audio);
+        if (!master || !master->has_audio)
+            throw std::runtime_error("No recording with sound named '" +
+                                     master_audio + "'.");
+    }
+    p.main_device = main_device;
     p.fps_num = main->fps_num;
     p.fps_den = main->fps_den;
     p.width = main->width;
     p.height = main->height;
-    if (const Source *master = recorder ? recorder : longest)
-        p.master_audio = master->id;
-    p.sync_reference = p.master_audio;
+    p.master_audio = master_audio;
+    p.sync_reference = master_audio;
     p.cuts = {{0, p.main_device}};
-    return p;
 }
 
 void place_on_timeline(Project &p,
@@ -687,10 +719,14 @@ std::vector<std::string> add_sources(
 Project create_project(
     const std::vector<std::pair<std::string, std::string>> &inputs,
     const std::string &project_path, const Progress &progress,
-    const std::atomic<bool> *cancel, bool replace) {
+    const std::atomic<bool> *cancel, bool replace,
+    const std::string &main_device, const std::string &master_audio) {
     if (!replace && std::filesystem::exists(project_path))
         throw std::runtime_error(project_path + " already exists.");
     Project p = import_sources(inputs);
+    if (!main_device.empty() || !master_audio.empty())
+        choose_roles(p, main_device.empty() ? p.main_device : main_device,
+                     master_audio.empty() ? p.master_audio : master_audio);
     sync_sources(p, progress, cancel);
     save(p, project_path);
     return p;
