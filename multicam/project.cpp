@@ -304,6 +304,7 @@ void place_on_timeline(Project &p,
 void place_by_clock(Project &p, const Source &ref,
                     const std::vector<float> &ref_pcm,
                     std::map<std::string, audiosync::Alignment> &found,
+                    const std::set<std::string> &only,
                     const std::atomic<bool> *cancel) {
     // Recording times are whole seconds on both clips.
     constexpr double SLACK = 3.0;
@@ -313,6 +314,8 @@ void place_by_clock(Project &p, const Source &ref,
                it->second.confidence >= audiosync::MIN_CONFIDENCE;
     };
     for (Source &s : p.sources) {
+        if (!only.empty() && !only.count(s.id))
+            continue;
         s.by_clock = false;
         if (s.id == ref.id || !s.has_audio || s.created <= 0.0 || sure(s))
             continue;
@@ -360,7 +363,7 @@ void sync_sources(Project &p, const Progress &progress,
                 ref_pcm, audiosync::decode_audio(s.path, s.start_time, cancel),
                 cancel);
         }
-        place_by_clock(p, *ref, ref_pcm, found, cancel);
+        place_by_clock(p, *ref, ref_pcm, found, {}, cancel);
     }
     place_on_timeline(p, found);
 }
@@ -526,6 +529,103 @@ Project load(const std::string &path) {
     return from_json(
         text.str(),
         fs::absolute(path).lexically_normal().parent_path().string());
+}
+
+std::vector<std::string> add_sources(
+    Project &p, const std::string &project_dir,
+    const std::vector<std::pair<std::string, std::string>> &inputs,
+    const Progress &progress, const std::atomic<bool> *cancel) {
+    const Source *ref_now = p.source(p.sync_reference);
+    if (!ref_now)
+        throw std::runtime_error(
+            "The project has no sync reference to place new recordings "
+            "against.");
+    const std::string ref_id = ref_now->id;
+
+    std::set<std::string> ids, paths_have;
+    for (const Source &s : p.sources) {
+        ids.insert(s.id);
+        paths_have.insert(s.path);
+    }
+    std::vector<Source> fresh;
+    for (const auto &[device, path] : inputs) {
+        Source s = probe_source(path);
+        if (!paths_have.insert(s.path).second)
+            continue;  // already in the project (or given twice)
+        const fs::path file(s.path);
+        // A file in its own folder is that folder's device; one lying
+        // beside the project file is a device of its own.
+        const fs::path folder = file.parent_path();
+        s.device = !device.empty() ? device
+                   : fs::path(project_dir).lexically_normal() ==
+                             folder.lexically_normal()
+                       ? file.stem().string()
+                       : folder.filename().string();
+        s.id = file.stem().string();
+        for (int n = 2; !ids.insert(s.id).second; n++)
+            s.id = file.stem().string() + "-" + std::to_string(n);
+        fresh.push_back(std::move(s));
+    }
+    std::vector<std::string> added;
+    if (fresh.empty())
+        return added;
+
+    // Everything below works in the reference's own time, as the first
+    // sync did. Where the sources already placed sit in it follows from
+    // the timeline: ref_time = source_time(ref, t).
+    const Source ref = *p.source(ref_id);
+    auto to_ref_time = [&](double t) { return source_time(ref, t); };
+    std::map<std::string, audiosync::Alignment> found;
+    for (const Source &s : p.sources) {
+        audiosync::Alignment a;
+        a.offset = to_ref_time(s.offset);
+        a.rate = s.rate / ref.rate;
+        a.confidence = s.confidence;
+        found[s.id] = a;
+    }
+
+    const int total = static_cast<int>(fresh.size()) + 1;
+    auto report = [&](int done, const Source &s) {
+        if (progress)
+            progress(done, total, fs::path(s.path).filename().string());
+    };
+    report(0, ref);
+    const std::vector<float> ref_pcm =
+        audiosync::decode_audio(ref.path, ref.start_time, cancel);
+    std::set<std::string> fresh_ids;
+    for (size_t i = 0; i < fresh.size(); i++) {
+        const Source &s = fresh[i];
+        report(static_cast<int>(i) + 1, s);
+        if (s.has_audio)
+            found[s.id] = audiosync::align(
+                ref_pcm, audiosync::decode_audio(s.path, s.start_time, cancel),
+                cancel);
+        fresh_ids.insert(s.id);
+        added.push_back(s.id);
+    }
+    for (Source &s : fresh)
+        p.sources.push_back(std::move(s));
+    place_by_clock(p, ref, ref_pcm, found, fresh_ids, cancel);
+
+    // Back onto the timeline. A source at reference time a with rate r:
+    // src = (ref_time - a) * r and ref_time = (t - R) * ref.rate + nudge,
+    // so its first frame is at t = R + (a - nudge) / ref.rate.
+    for (Source &s : p.sources) {
+        if (!fresh_ids.count(s.id))
+            continue;
+        audiosync::Alignment a;
+        if (auto it = found.find(s.id); it != found.end())
+            a = it->second;
+        s.offset = ref.offset + (a.offset - ref.nudge) / ref.rate;
+        s.rate = a.rate * ref.rate;
+        s.confidence = a.confidence;
+        // The main camera's clips sit on the frame grid at its own clock.
+        if (s.device == p.main_device) {
+            s.rate = 1.0;
+            s.offset = snap_to_frame(s.offset, p.fps());
+        }
+    }
+    return added;
 }
 
 Project create_project(

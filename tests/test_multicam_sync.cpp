@@ -268,4 +268,47 @@ TEST_CASE("files made with ffmpeg import and sync end to end") {
     const multicam::Project q = multicam::load(file);
     CHECK(q.source("C0001")->path == cam.path);
     CHECK(q.source("clip")->offset == phone.offset);
+
+    // A recording that turns up after editing has begun: synced into the
+    // project as it stands, with the reference nudged and cuts made,
+    // and nothing that was there moves.
+    fs::create_directories(dir / "late");
+    a = from("70");
+    a.insert(a.end(), {"-f", "lavfi", "-i", "testsrc2=s=320x180:r=30",
+                       "-t", "20", "-c:v", "libx264", "-preset",
+                       "ultrafast", "-c:a", "aac", "-b:a", "128k",
+                       (dir / "late" / "L1.mp4").string()});
+    make(a);
+    multicam::Project e = multicam::load(file);
+    e.cuts = {{0, "camA"}, {1100, "phone"}, {1400, "camA"}};
+    for (multicam::Source &s : e.sources)
+        if (s.id == "rec")
+            s.nudge = 0.2;
+    const multicam::Project before = e;
+    const std::vector<std::string> added = multicam::add_sources(
+        e, dir.string(),
+        {{"", (dir / "late" / "L1.mp4").string()},
+         {"", (dir / "phone" / "clip.mp4").string()}});  // already there
+    CHECK(added == std::vector<std::string>{"L1"});
+    REQUIRE(e.sources.size() == before.sources.size() + 1);
+    for (size_t i = 0; i < before.sources.size(); i++) {
+        CHECK(e.sources[i].offset == before.sources[i].offset);
+        CHECK(e.sources[i].rate == before.sources[i].rate);
+        CHECK(e.sources[i].nudge == before.sources[i].nudge);
+    }
+    CHECK(e.cuts == before.cuts);
+    CHECK(multicam::programme_frames(e) == multicam::programme_frames(before));
+    CHECK(multicam::devices(e) ==
+          std::vector<std::string>{"camA", "phone", "late"});
+    const multicam::Source &late = *e.source("L1");
+    CHECK(late.confidence >= audiosync::MIN_CONFIDENCE);
+    // 80 s into the recorder, as the nudged project now plays it, is
+    // 10 s into the new clip.
+    const double g2 = multicam::global_time(*e.source("rec"), 80.0);
+    CHECK(multicam::source_time(late, g2) == Approx(10.0).margin(0.003));
+    // Again: nothing new, nothing changed.
+    CHECK(multicam::add_sources(e, dir.string(),
+                                {{"", (dir / "late" / "L1.mp4").string()}})
+              .empty());
+    CHECK(e.sources.size() == before.sources.size() + 1);
 }
