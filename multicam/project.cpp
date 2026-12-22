@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <iomanip>
+#include <ctime>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -125,10 +127,21 @@ int cut_at(const Project &p, int frame) {
 
 // --- import -------------------------------------------------------------
 
+// "2026-01-31T15:06:27.000000Z" as seconds since 1970; 0 if it is not
+// that.
+double parse_created(const std::string &text) {
+    std::tm tm{};
+    std::istringstream in(text);
+    in >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
+    if (in.fail() || tm.tm_year < 80)  // unset clocks say 1904 or 1970
+        return 0.0;
+    return static_cast<double>(timegm(&tm));
+}
+
 Source probe_source(const std::string &path) {
     subprocess::RunResult r = subprocess::run({
         paths::binary_path("ffprobe"), "-v", "error", "-show_entries",
-        "format=duration,start_time:"
+        "format=duration,start_time:format_tags=creation_time:"
         "stream=codec_type,r_frame_rate,width,height,color_transfer:"
         "stream_disposition=attached_pic:stream_side_data=rotation",
         "-of", "json", path});
@@ -142,6 +155,8 @@ Source probe_source(const std::string &path) {
     s.path = fs::absolute(path).lexically_normal().string();
     s.duration = number(format, "duration");
     s.start_time = number(format, "start_time");
+    s.created = parse_created(
+        format.value("tags", json::object()).value("creation_time", ""));
     for (const json &st : data.value("streams", json::array())) {
         const std::string type = st.value("codec_type", "");
         if (type == "audio") {
@@ -282,6 +297,45 @@ void place_on_timeline(Project &p,
         }
 }
 
+// Clips the sound could not place, put where their device's clock says
+// they are relative to a clip of the same device that was placed, and
+// then matched by sound within a few seconds of there. A clip of a few
+// seconds has too little in it to be found in a whole event.
+void place_by_clock(Project &p, const Source &ref,
+                    const std::vector<float> &ref_pcm,
+                    std::map<std::string, audiosync::Alignment> &found,
+                    const std::atomic<bool> *cancel) {
+    // Recording times are whole seconds on both clips.
+    constexpr double SLACK = 3.0;
+    auto sure = [&](const Source &s) {
+        auto it = found.find(s.id);
+        return it != found.end() &&
+               it->second.confidence >= audiosync::MIN_CONFIDENCE;
+    };
+    for (Source &s : p.sources) {
+        s.by_clock = false;
+        if (s.id == ref.id || !s.has_audio || s.created <= 0.0 || sure(s))
+            continue;
+        const Source *anchor = nullptr;
+        for (const Source &o : p.sources)
+            if (o.device == s.device && o.created > 0.0 && sure(o) &&
+                (!anchor || std::abs(o.created - s.created) <
+                                std::abs(anchor->created - s.created)))
+                anchor = &o;
+        if (!anchor)
+            continue;
+        const double expected =
+            found.at(anchor->id).offset + (s.created - anchor->created);
+        audiosync::Alignment near = audiosync::align_near(
+            ref_pcm, audiosync::decode_audio(s.path, s.start_time, cancel),
+            expected, SLACK, cancel);
+        if (near.confidence <= 0.0)
+            near.offset = expected;  // nothing to hear there: the clock's word
+        found[s.id] = near;
+        s.by_clock = true;
+    }
+}
+
 void sync_sources(Project &p, const Progress &progress,
                   const std::atomic<bool> *cancel) {
     std::map<std::string, audiosync::Alignment> found;
@@ -306,6 +360,7 @@ void sync_sources(Project &p, const Progress &progress,
                 ref_pcm, audiosync::decode_audio(s.path, s.start_time, cancel),
                 cancel);
         }
+        place_by_clock(p, *ref, ref_pcm, found, cancel);
     }
     place_on_timeline(p, found);
 }
@@ -328,12 +383,15 @@ std::string to_json(const Project &p, const std::string &dir) {
                           std::to_string(s.fps_den)},
               {"width", s.width},
               {"height", s.height},
-              {"color_transfer", s.color_transfer}}},
+              {"color_transfer", s.color_transfer},
+              {"created", s.created}}},
             {"offset", s.offset},
             {"rate", s.rate},
             {"confidence", s.confidence},
             {"nudge", s.nudge},
         });
+        if (s.by_clock)
+            sources.back()["by_clock"] = true;
     }
     json cuts = json::array();
     for (const Cut &c : p.cuts)
@@ -396,6 +454,8 @@ Project from_json(const std::string &text, const std::string &dir) {
             s.width = probe.at("width").get<int>();
             s.height = probe.at("height").get<int>();
             s.color_transfer = probe.value("color_transfer", "");
+            s.created = probe.value("created", 0.0);
+            s.by_clock = j.value("by_clock", false);
             s.offset = j.at("offset").get<double>();
             s.rate = j.at("rate").get<double>();
             s.confidence = j.at("confidence").get<double>();

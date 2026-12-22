@@ -24,9 +24,18 @@ constexpr double MIN_RATE_SPAN = 60.0;  // seconds between first/last window
 // clocks differ by tens of ppm, so anything far beyond that is a bad fit.
 constexpr size_t MIN_RATE_WINDOWS = 6;
 constexpr double MAX_RATE_ERROR = 500e-6;
-// At least this share of windows must agree for their own median to be
-// reported as the confidence (see align()).
-constexpr double GOOD_SHARE = 0.25;
+// Windows whose lags sit this close to one line agree with each other.
+// Wide enough for a hall (reflections and a camera that moves shift a
+// window's peak by a few milliseconds), narrow enough that windows of
+// unrelated audio, whose peaks fall anywhere in the search, rarely do:
+// one lands inside by chance with probability AGREE_CHANCE.
+constexpr double AGREE = 0.010;  // seconds either side
+constexpr double AGREE_CHANCE =
+    (2.0 * AGREE * SAMPLE_RATE + 1.0) / (2.0 * SEARCH + 1.0);
+// Fewer windows than this cannot show agreement; a clip that short is
+// judged by how far its peaks stand out instead.
+constexpr size_t MIN_AGREE_WINDOWS = 3;
+constexpr double MAX_CONFIDENCE = 99.0;
 
 void check(const std::atomic<bool> *cancel) {
     if (cancel && cancel->load())
@@ -130,20 +139,18 @@ double median(std::vector<double> v) {
 }
 
 struct WindowLag {
-    double at;   // window centre in other's time, seconds
-    double lag;  // ref_time - other_time there, seconds
+    double at;     // window centre in other's time, seconds
+    double lag;    // ref_time - other_time there, seconds
+    double score;  // how far the peak stands out (peak / next best)
 };
 
-// GCC-PHAT lags for windows spread across the part of `other` that
-// overlaps `ref`, each searched +-0.5 s around where the last few good
-// windows put the lag (the coarse lag to begin with): the clocks drift
-// apart over a long recording, and a search fixed on one lag would lose
-// the late windows once the drift passed half a second. Windows whose
-// peak doesn't stand out are left out of the result; `scores` gets
-// every window's peak ratio, good or not.
+// The GCC-PHAT peak of every window spread across the part of `other`
+// that overlaps `ref`, each searched +-0.5 s around the lag the line
+// a + b * at (seconds) predicts there. Every window is returned, matched
+// or not: which of them to believe is decided by their agreement.
 std::vector<WindowLag> window_lags(const std::vector<float> &ref,
                                    const std::vector<float> &other,
-                                   long coarse, std::vector<double> &scores,
+                                   long coarse, double a, double b,
                                    const std::atomic<bool> *cancel) {
     // other[i] pairs with ref[i + coarse]; keep the search inside ref.
     const long nref = static_cast<long>(ref.size());
@@ -160,37 +167,91 @@ std::vector<WindowLag> window_lags(const std::vector<float> &ref,
         return lags;
     const int count = std::clamp(
         static_cast<int>((last - first) / window) + 1, 1, MAX_WINDOWS);
-    long centre = coarse;
-    std::vector<double> recent;  // the last few good lags, in samples
     for (int w = 0; w < count; w++) {
         check(cancel);
         const long start =
             count == 1 ? (first + last) / 2
                        : first + (last - first) * w / (count - 1);
+        const double at =
+            (static_cast<double>(start) + window / 2.0) / SAMPLE_RATE;
+        const long centre = std::lround((a + b * at) * SAMPLE_RATE);
         const long ref_start = start + centre - SEARCH;
         if (ref_start < 0 || ref_start + window + 2 * SEARCH > nref)
             continue;  // drifted off the end of the reference
         const std::vector<double> r =
             correlate(ref.data() + ref_start, window + 2 * SEARCH,
                       other.data() + start, window, true);
-        // Lag SEARCH in this correlation means "exactly the coarse lag".
+        // Lag SEARCH in this correlation means "exactly the centre".
         const Peak p = find_peak(r, 0, 2 * SEARCH, 8);
-        scores.push_back(p.score);
-        if (p.score < MIN_CONFIDENCE)
-            continue;
-        const double lag =
-            static_cast<double>(centre - SEARCH + p.lag) + p.fraction;
-        // Follow the median of the last few, so that one window locked
-        // on an echo cannot drag the search away.
-        recent.push_back(lag);
-        if (recent.size() > 5)
-            recent.erase(recent.begin());
-        centre = std::lround(median(recent));
-        lags.push_back({(static_cast<double>(start) + window / 2.0) /
+        if (p.score <= 0.0)
+            continue;  // nothing there at all (silence)
+        lags.push_back({at,
+                        (static_cast<double>(centre - SEARCH + p.lag) +
+                         p.fraction) /
                             SAMPLE_RATE,
-                        lag / SAMPLE_RATE});
+                        p.score});
     }
     return lags;
+}
+
+// -log10 of the chance that `agree` or more of `n` unrelated windows
+// would fall inside the band: 3 is one in a thousand.
+double agreement_confidence(size_t agree, size_t n) {
+    if (agree == 0)
+        return MAX_CONFIDENCE;  // "zero or more" is certain; not reached
+    double tail = 0.0;
+    for (size_t i = agree; i <= n; i++)
+        tail += std::exp(std::lgamma(n + 1.0) - std::lgamma(i + 1.0) -
+                         std::lgamma(n - i + 1.0) +
+                         i * std::log(AGREE_CHANCE) +
+                         (n - i) * std::log(1.0 - AGREE_CHANCE));
+    return tail > 0.0 ? std::min(MAX_CONFIDENCE, -std::log10(tail))
+                      : MAX_CONFIDENCE;
+}
+
+struct Consensus {
+    std::vector<WindowLag> windows;  // those that agree
+    double confidence = 0.0;
+};
+
+// The largest set of windows whose lags lie on one line a clock could
+// produce. In a reverberant hall no single window's peak stands out
+// (the reflections are nearly as tall as the direct sound), but the
+// windows of a real match still put it in the same place, and windows
+// of unrelated audio do not.
+Consensus consensus(const std::vector<WindowLag> &lags) {
+    Consensus best;
+    const size_t n = lags.size();
+    auto consider = [&](double a, double b, size_t fixed) {
+        std::vector<WindowLag> in;
+        for (const WindowLag &l : lags)
+            if (std::abs(l.lag - (a + b * l.at)) <= AGREE)
+                in.push_back(l);
+        // The windows that defined the line agree with it by
+        // construction and prove nothing.
+        const double confidence =
+            in.size() > fixed
+                ? agreement_confidence(in.size() - fixed, n - fixed)
+                : 0.0;
+        if (confidence > best.confidence ||
+            (confidence == best.confidence &&
+             in.size() > best.windows.size())) {
+            best.confidence = confidence;
+            best.windows = std::move(in);
+        }
+    };
+    for (size_t i = 0; i < n; i++)
+        consider(lags[i].lag, 0.0, 1);  // clocks in step
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = i + 1; j < n; j++) {
+            const double dt = lags[j].at - lags[i].at;
+            if (dt < MIN_RATE_SPAN / 2)
+                continue;
+            const double b = (lags[j].lag - lags[i].lag) / dt;
+            if (std::abs(b) <= MAX_RATE_ERROR)
+                consider(lags[i].lag - b * lags[i].at, b, 2);
+        }
+    return best;
 }
 
 // Theil-Sen line through the window lags: lag = a + b * at. The median
@@ -250,6 +311,69 @@ std::vector<float> decode_audio(const std::string &path, double start_time,
     return pcm;
 }
 
+namespace {
+
+// The fine stage: offset, rate and confidence from windows searched
+// around `lag` (samples), which some coarser search has found.
+Alignment refine(const std::vector<float> &ref,
+                 const std::vector<float> &other, long lag,
+                 const std::atomic<bool> *cancel) {
+    Alignment result;
+    result.offset = static_cast<double>(lag) / SAMPLE_RATE;
+    const double coarse_s = result.offset;
+
+    std::vector<WindowLag> lags =
+        window_lags(ref, other, lag, coarse_s, 0.0, cancel);
+    if (lags.empty())
+        return result;
+    if (lags.size() < MIN_AGREE_WINDOWS) {
+        // Too few windows to agree with each other: believe the ones
+        // whose peak stands out, as far as it does.
+        std::vector<double> scores;
+        std::vector<WindowLag> good;
+        for (const WindowLag &l : lags) {
+            scores.push_back(l.score);
+            if (l.score >= MIN_CONFIDENCE)
+                good.push_back(l);
+        }
+        result.confidence = median(std::move(scores));
+        if (good.empty())
+            return result;
+        double a = 0.0, b = 0.0;
+        fit_line(good, a, b);
+        result.offset = a;
+        result.windows = static_cast<int>(good.size());
+        return result;
+    }
+    Consensus found = consensus(lags);
+    double a = coarse_s, b = 0.0;
+    if (found.windows.size() >= 2)
+        fit_line(found.windows, a, b);
+    // Clocks that drift apart by more than the search reaches leave the
+    // far windows outside it: look again along the line found so far.
+    const double reach = 0.5 * SEARCH / SAMPLE_RATE;
+    if (found.confidence >= MIN_CONFIDENCE &&
+        (std::abs(a + b * lags.front().at - coarse_s) > reach ||
+         std::abs(a + b * lags.back().at - coarse_s) > reach)) {
+        lags = window_lags(ref, other, lag, a, b, cancel);
+        Consensus again = consensus(lags);
+        if (again.confidence >= found.confidence) {
+            found = std::move(again);
+            fit_line(found.windows, a, b);
+        }
+    }
+    result.confidence = found.confidence;
+    if (found.confidence < MIN_CONFIDENCE)
+        return result;  // the coarse offset, flagged
+    // ref_time = other_time * (1 + b) + a.
+    result.offset = a;
+    result.rate = 1.0 / (1.0 + b);
+    result.windows = static_cast<int>(found.windows.size());
+    return result;
+}
+
+}  // namespace
+
 Alignment align(const std::vector<float> &ref,
                 const std::vector<float> &other,
                 const std::atomic<bool> *cancel) {
@@ -268,38 +392,34 @@ Alignment align(const std::vector<float> &ref,
                   static_cast<long>(eref.size()) - 1, 100);
     if (coarse.score <= 0.0)
         return result;
-    const long lag = coarse.lag * ENVELOPE_HOP;
-    result.offset = static_cast<double>(lag) / SAMPLE_RATE;
-
     // The coarse peak only says where to look: two recordings that both
     // start with a click line up on it. Confidence is the fine stage's.
-    std::vector<double> scores;
-    const std::vector<WindowLag> lags =
-        window_lags(ref, other, lag, scores, cancel);
-    // A recording that is quiet for half its length has many windows
-    // with nothing to match and would read as a weak sync however well
-    // the rest agrees. When a fair share of windows agree, the
-    // confidence is theirs; otherwise it is everything's, which for
-    // unrelated material sits near 1.
-    if (!scores.empty()) {
-        std::vector<double> good;
-        for (double s : scores)
-            if (s >= MIN_CONFIDENCE)
-                good.push_back(s);
-        result.confidence =
-            good.size() >= 3 && good.size() >= GOOD_SHARE * scores.size()
-                ? median(std::move(good))
-                : median(scores);
-    }
-    if (lags.empty())
-        return result;
-    double a = 0.0, b = 0.0;
-    fit_line(lags, a, b);
-    // ref_time = other_time * (1 + b) + a.
-    result.offset = a;
-    result.rate = 1.0 / (1.0 + b);
-    result.windows = static_cast<int>(lags.size());
-    return result;
+    return refine(ref, other, coarse.lag * ENVELOPE_HOP, cancel);
+}
+
+Alignment align_near(const std::vector<float> &ref,
+                     const std::vector<float> &other, double expected,
+                     double slack, const std::atomic<bool> *cancel) {
+    // With only a few seconds either side to search, the audio itself
+    // can be correlated (the envelope is for searching whole events):
+    // the start of the clip against the stretch of the reference it
+    // must lie in.
+    const long n = std::min(static_cast<long>(other.size()), 1L << 18);
+    const long reach = std::lround(slack * SAMPLE_RATE);
+    const long want = std::lround(expected * SAMPLE_RATE) - reach;
+    const long from = std::max(0L, want);
+    const long to = std::min(static_cast<long>(ref.size()),
+                             want + n + 2 * reach);
+    if (n < MIN_WINDOW || to - from < n)
+        return {};
+    check(cancel);
+    const std::vector<double> r = correlate(
+        ref.data() + from, static_cast<size_t>(to - from), other.data(),
+        static_cast<size_t>(n), true);
+    const Peak p = find_peak(r, 0, to - from - n, 8);
+    if (p.score <= 0.0)
+        return {};
+    return refine(ref, other, from + p.lag, cancel);
 }
 
 }  // namespace audiosync

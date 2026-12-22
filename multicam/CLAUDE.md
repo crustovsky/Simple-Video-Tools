@@ -178,27 +178,48 @@ audio stream would otherwise read as early).
 1. **Coarse:** onset envelope at 100 Hz (the rise in RMS level per 10 ms),
    cross-correlated over the full range. It only says where to look.
 2. **Fine:** GCC-PHAT in up to 100 windows of about 8 s spread across the
-   overlap, each searched ±0.5 s around the median of the last few good
-   windows' lags (the coarse lag to begin with, so the search follows
-   the drift over a long recording), with parabolic sub-sample
-   interpolation. A Theil-Sen line through the per-window lags
-   gives offset and clock rate together.
+   overlap, each searched ±0.5 s around the coarse lag, with parabolic
+   sub-sample interpolation. A Theil-Sen line through the lags of the
+   windows that agree gives offset and clock rate together. If that
+   line leaves the search range somewhere along the clip (clocks more
+   than a few hundred ppm apart on a long recording), the windows are
+   searched once more along the line.
 
 - Windows are short on purpose: a 50 ppm clock difference smears a 30 s
   window's peak by 12 samples.
-- **Rate** is fitted only when six or more good windows span a minute or
+- **Rate** is fitted only when six or more agreeing windows span a minute or
   more, and only kept if it comes out within 500 ppm: clocks differ by
   tens of ppm, so more than that is a bad fit, not a clock. Otherwise
   rate 1.
 - The first 10 ms of a file never counts as an onset (a rise from
   nothing would give every file one, and those line up).
-- **Confidence** is peak / next-best peak of the fine windows: the median
-  of the windows that matched when a quarter or more did (so a recording
-  that is silent half the time is not flagged), else of all. Below `audiosync::MIN_CONFIDENCE` (3.0) the source is flagged. The
-  coarse peak is not a confidence: two unrelated recordings that both
-  start with a click line up on it. The threshold was set on synthetic
-  audio (unrelated about 1, matched 15+); a reverberant hall will sit
-  lower, so revisit it with real recordings.
+- **Confidence** is agreement between windows, not how sharp each one's
+  peak is: the largest set of windows whose lags lie within 10 ms of
+  one line (`consensus`), scored as -log10 of the chance that unrelated
+  audio would agree that well. 3 (`audiosync::MIN_CONFIDENCE`) is one
+  in a thousand; below it the source is flagged and keeps its coarse
+  offset. Only the agreeing windows go into the offset and rate fit.
+  - Why: the first real shoot (a school hall, camera microphones) had
+    every correct match at a peak / next-best ratio of 1.0 to 2.7,
+    because the reflections are nearly as tall as the direct sound. The
+    old ratio threshold flagged all ten clips; with agreement, nine
+    score 15 to 99 and their offsets match an independent check to a
+    few ms.
+  - A clip too short for three windows cannot show agreement and is
+    judged by the old ratio, so in a hall it stays flagged.
+  - The coarse peak is not a confidence: two unrelated recordings that
+    both start with a click line up on it.
+- **Short clips are placed by the device's clock** (`place_by_clock`).
+  A clip of a few seconds has too little sound to be found in a whole
+  event; some chance match always scores higher (a 6.7 s phone clip
+  landed 400 s out). The probe keeps each file's `creation_time`
+  (`created`; the start of the recording on Sony cameras and iPhones,
+  whole seconds). A clip the sound could not place is expected where a
+  confident clip of the same device and the difference of their
+  recording times put it, and is then matched by sound within 3 s of
+  there (`align_near`). It is marked `by_clock` and stays flagged,
+  since the sound alone does not prove it. Clocks of different devices
+  are never compared.
 - **Known limitation:** sound travels about 3 ms per metre, so a phone at
   the back of the hall reads 1-2 frames late. The manual nudge covers it.
 - The main camera's second and later clips snap to the frame grid

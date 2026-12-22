@@ -1226,7 +1226,9 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                         else if (s.confidence < audiosync::MIN_CONFIDENCE)
                             ImGui::TextColored(
                                 ImVec4(1.0f, 0.45f, 0.4f, 1.0f),
-                                "%.1f  check", s.confidence);
+                                s.by_clock ? "%.1f  check (by clock)"
+                                           : "%.1f  check",
+                                s.confidence);
                         else
                             ImGui::Text("%.1f", s.confidence);
                         ImGui::TableNextColumn();
