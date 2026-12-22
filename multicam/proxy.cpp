@@ -290,6 +290,7 @@ std::string edl_text(const Project &p, const Grid &g, const ProxySet &set) {
         struct Clip {
             int first, last;
             const std::string *path;
+            int covered;  // the first frame the export has a picture on
         };
         std::vector<Clip> clips;
         for (size_t i = 0; i < p.sources.size(); i++) {
@@ -303,7 +304,7 @@ std::string edl_text(const Project &p, const Grid &g, const ProxySet &set) {
                 {static_cast<int>(std::lround(global_time(s, 0.0) * fps)),
                  static_cast<int>(
                      std::floor(global_time(s, s.duration) * fps)) - 1,
-                 &set.video[i]});
+                 &set.video[i], clip_frames(p, s).first});
         }
         std::sort(clips.begin(), clips.end(),
                   [](const Clip &a, const Clip &b) {
@@ -314,7 +315,10 @@ std::string edl_text(const Project &p, const Grid &g, const ProxySet &set) {
             const int last = std::min(c.last, end);
             // A clip that begins inside the programme gives up its first
             // frame, so that it too can be entered a hair early.
-            const int first = c.first > pos ? c.first + 1 : pos;
+            // Never before the export has a picture (a clip that begins
+            // a fraction of a frame into the programme).
+            const int first =
+                c.first > pos ? c.first + 1 : std::max(pos, c.covered);
             if (last <= first)
                 continue;
             out += filler(set.black, pos, first, fps);

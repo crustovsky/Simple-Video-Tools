@@ -14,6 +14,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "cutter.h"
+#include "edit.h"
 #include "export.h"
 #include "support.h"
 #include "paths.h"
@@ -74,6 +76,51 @@ TEST_CASE("pieces follow the cuts and split where clips begin and end") {
     // A cut between two segments on one angle does not split a piece.
     p.cuts = {{0, "A"}, {100, "B"}, {300, "A"}, {350, "A"}, {400, "A"}};
     CHECK(multicam::plan_pieces(p) == pieces);
+}
+
+TEST_CASE("track, cut rules and export agree on a clip's edge frames") {
+    // Clips that begin and end between frames, with clocks that run
+    // fast and slow: whatever the rounding, every part of the program
+    // must draw the same edge.
+    for (const double offset : {0.0, 1.0, 1.016, 1.02, 1.0399, 1.04, 2.5})
+        for (const double rate : {1.0, 1.00005, 0.99996, 1.5})
+            for (const double duration : {3.0, 3.01, 3.0399, 7.77}) {
+                CAPTURE(offset, rate, duration);
+                Project p;
+                p.width = 1920;
+                p.height = 1080;
+                p.main_device = "X";
+                p.sources = {clip("x", "X", 0, 20), clip("b", "B", offset,
+                                                         duration)};
+                p.sources[1].rate = rate;
+                p.master_audio = "x";
+                p.cuts = {{0, "B"}};
+                const Source &b = p.sources[1];
+                const auto [first, last] = multicam::clip_frames(p, b);
+                REQUIRE(first < last);
+                // The frame's own time is inside the clip, and the
+                // frames just outside are not.
+                CHECK(multicam::source_time(b, first / 25.0) > -1e-4);
+                CHECK(multicam::source_time(b, (first - 1) / 25.0) < 1e-4);
+                CHECK(multicam::source_time(b, (last - 1) / 25.0) <
+                      duration + 1e-4);
+                CHECK(multicam::source_time(b, last / 25.0) >
+                      duration - 1e-4);
+                int differ = 0;
+                for (int f = 0; f < multicam::programme_frames(p); f++)
+                    differ += (multicam::coverage(p, "B", f) != nullptr) !=
+                              (f >= first && f < last);
+                CHECK(differ == 0);
+                CHECK(multicam::covered_ranges(p, "B") ==
+                      std::vector<std::pair<int, int>>{{first, last}});
+                std::vector<Piece> want;
+                if (first > 0)
+                    want.push_back({0, first, nullptr});
+                want.push_back({first, last, &b});
+                if (last < 500)
+                    want.push_back({last, 500, nullptr});
+                CHECK(multicam::plan_pieces(p) == want);
+            }
 }
 
 TEST_CASE("export shows the right frame of the right angle throughout") {
@@ -487,4 +534,163 @@ TEST_CASE("a long piece is rendered in stretches that survive a moved cut") {
         kept += after.contains(name);
     CHECK(kept == 4);
     CHECK(after.size() == 6);
+}
+
+TEST_CASE("phone-style angles come out upright and on time") {
+    std::string ffmpeg;
+    try {
+        ffmpeg = paths::binary_path("ffmpeg");
+    } catch (const std::exception &) {
+        SKIP_UNLESS_REQUIRED("ffmpeg not found");
+    }
+    const support::TmpDir tmp("multicam-export-phone-test");
+    const fs::path &dir = tmp.path;
+    bool generating = true;
+    auto run = [&](std::vector<std::string> cmd) {
+        const subprocess::RunResult r = subprocess::run(cmd);
+        if (r.status != 0 && generating)
+            SKIP_UNLESS_REQUIRED("could not run " + subprocess::join(cmd) +
+                                 ": " + r.err);
+        if (r.status != 0)
+            FAIL("could not run " + subprocess::join(cmd) + ": " + r.err);
+    };
+    // Each angle is black with a white bar at x = 60 px per second of
+    // its own time, so a frame of the export says which moment it shows.
+    const std::string bar =
+        ",geq=lum='if(between(X,60*T,60*T+2),235,16)':cb=128:cr=128";
+    auto encode = [&](std::vector<std::string> in, const std::string &name) {
+        std::vector<std::string> cmd = {ffmpeg, "-v", "error", "-y"};
+        cmd.insert(cmd.end(), in.begin(), in.end());
+        cmd.insert(cmd.end(), {"-c:v", "libx264", "-crf", "12", "-g", "15",
+                               "-pix_fmt", "yuv420p", (dir / name).string()});
+        run(cmd);
+    };
+    encode({"-f", "lavfi", "-i", "color=c=black:s=320x180:r=25" + bar, "-t",
+            "4"},
+           "a.mp4");
+    // 29.97 frames a second.
+    encode({"-f", "lavfi", "-i",
+            "color=c=black:s=320x180:r=30000/1001" + bar, "-t", "3"},
+           "n.mp4");
+    // Stored on its side with a rotation tag, as a phone held upright
+    // stores a picture: turned a quarter clockwise, to be shown turned
+    // back.
+    encode({"-f", "lavfi", "-i",
+            "color=c=black:s=320x180:r=30" + bar + ",transpose=clock", "-t",
+            "3"},
+           "r0.mp4");
+    run({ffmpeg, "-v", "error", "-y", "-display_rotation", "90", "-i",
+         (dir / "r0.mp4").string(), "-c", "copy", (dir / "r.mp4").string()});
+    // A frame rate that changes part way: 30 a second, then 60.
+    encode({"-f", "lavfi", "-i",
+            "color=c=black:s=320x180:r=60" + bar +
+                ",select='not(mod(n,2))+gt(n,90)'",
+            "-t", "3", "-fps_mode", "vfr"},
+           "v.mp4");
+    run({ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=4",
+         (dir / "rec.wav").string()});
+    generating = false;
+
+    CHECK(cutter::probe((dir / "v.mp4").string()).vfr);
+    CHECK(!cutter::probe((dir / "n.mp4").string()).vfr);
+    CHECK(cutter::probe((dir / "r.mp4").string()).rotation.value_or(0) != 0);
+
+    Project p = multicam::import_sources({
+        {"", (dir / "rec.wav").string()},
+        {"A", (dir / "a.mp4").string()},
+        {"N", (dir / "n.mp4").string()},
+        {"R", (dir / "r.mp4").string()},
+        {"V", (dir / "v.mp4").string()},
+    });
+    p.main_device = "A";
+    const double offsets[] = {0.0, 0.0, 0.8, 0.5, 0.2};
+    for (size_t i = 0; i < p.sources.size(); i++)
+        p.sources[i].offset = offsets[i];
+    REQUIRE(multicam::programme_frames(p) == 100);
+    p.cuts = {{0, "A"}, {22, "R"}, {41, "V"}, {63, "N"}, {84, "A"}};
+
+    const std::string out = (dir / "out.mp4").string();
+    multicam::export_programme(p, dir.string(), out);
+    const std::string raw = out + ".gray";
+    run({ffmpeg, "-v", "error", "-y", "-i", out, "-vf",
+         "scale=320:2:flags=area", "-pix_fmt", "gray", "-f", "rawvideo",
+         raw});
+    std::ifstream f(raw, std::ios::binary);
+    const std::vector<unsigned char> px((std::istreambuf_iterator<char>(f)),
+                                        std::istreambuf_iterator<char>());
+    REQUIRE(px.size() == 100 * 640);
+    int wrong = 0;
+    for (int n = 0; n < 100; n++) {
+        double sum = 0, weight = 0;
+        for (int x = 0; x < 320; x++)
+            if (px[n * 640 + x] > 80) {
+                sum += x * static_cast<double>(px[n * 640 + x]);
+                weight += px[n * 640 + x];
+            }
+        const std::string &angle = p.cuts[multicam::cut_at(p, n)].angle;
+        const Source &s = *multicam::coverage(p, angle, n);
+        // The moment shown, read back from the bar (its centre is one
+        // pixel into it): the clip's frame nearest in time, so within
+        // half a frame of its own rate (30 a second at the slowest),
+        // and a little for reading the bar.
+        const double shown = weight > 0 ? (sum / weight - 1) / 60 : -1;
+        const double want = multicam::source_time(s, n / 25.0);
+        if (shown < 0 || std::abs(shown - want) > 0.022) {
+            wrong++;
+            UNSCOPED_INFO("frame " << n << " (" << angle << "): shows "
+                                   << shown << " s, want " << want);
+        }
+    }
+    CHECK(wrong == 0);
+}
+
+TEST_CASE("a 29.97 main camera is copied frame for frame") {
+    std::string ffmpeg;
+    try {
+        ffmpeg = paths::binary_path("ffmpeg");
+    } catch (const std::exception &) {
+        SKIP_UNLESS_REQUIRED("ffmpeg not found");
+    }
+    const support::TmpDir tmp("multicam-export-ntsc-test");
+    const fs::path &dir = tmp.path;
+    const subprocess::RunResult made = subprocess::run(
+        {ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+         "color=c=black:s=320x180:r=30000/1001,"
+         "geq=lum='if(between(X,3*N,3*N+2),235,16)':cb=128:cr=128",
+         "-f", "lavfi", "-i", "sine=f=440", "-frames:v", "90", "-shortest",
+         "-c:v", "libx264", "-crf", "12", "-g", "10", "-keyint_min", "10",
+         "-sc_threshold", "0", "-bf", "0", "-pix_fmt", "yuv420p", "-c:a",
+         "aac", (dir / "a.mp4").string()});
+    if (made.status != 0)
+        SKIP_UNLESS_REQUIRED("could not make a test clip: " + made.err);
+    Project p =
+        multicam::import_sources({{"A", (dir / "a.mp4").string()}});
+    CHECK(p.fps_num == 30000);
+    CHECK(p.fps_den == 1001);
+    const int frames = multicam::programme_frames(p);
+    CHECK(frames >= 89);
+    p.cuts = {{0, "A"}, {37, "A"}};
+    CHECK(multicam::main_copy_blocker(p) == "");
+    const std::string out = (dir / "out.mp4").string();
+    multicam::export_programme(p, dir.string(), out);
+    const std::string raw = out + ".gray";
+    REQUIRE(subprocess::run({ffmpeg, "-v", "error", "-y", "-i", out, "-vf",
+                             "scale=320:2:flags=area", "-pix_fmt", "gray",
+                             "-f", "rawvideo", raw})
+                .status == 0);
+    std::ifstream f(raw, std::ios::binary);
+    const std::vector<unsigned char> px((std::istreambuf_iterator<char>(f)),
+                                        std::istreambuf_iterator<char>());
+    REQUIRE(static_cast<int>(px.size()) == frames * 640);
+    int wrong = 0;
+    for (int n = 0; n < frames; n++) {
+        double sum = 0, weight = 0;
+        for (int x = 0; x < 320; x++)
+            if (px[n * 640 + x] > 80) {
+                sum += x * static_cast<double>(px[n * 640 + x]);
+                weight += px[n * 640 + x];
+            }
+        wrong += weight <= 0 || std::lround((sum / weight - 1) / 3) != n;
+    }
+    CHECK(wrong == 0);
 }

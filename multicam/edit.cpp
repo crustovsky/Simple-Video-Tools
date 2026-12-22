@@ -88,19 +88,11 @@ void record_pass(Project &p, const std::vector<Cut> &switches, int stop) {
 
 std::vector<std::pair<int, int>> covered_ranges(const Project &p,
                                                 const std::string &device) {
-    const double fps = p.fps();
-    const int end = programme_frames(p);
     std::vector<std::pair<int, int>> out;
     for (const Source &s : p.sources) {
         if (s.device != device || !s.has_video)
             continue;
-        // The same edges coverage() draws: a frame counts when its start
-        // time falls inside the clip.
-        const int first = std::max(
-            0, static_cast<int>(std::ceil(global_time(s, 0.0) * fps - 1e-6)));
-        const int last = std::min(
-            end, static_cast<int>(
-                     std::ceil(global_time(s, s.duration) * fps - 1e-6)));
+        const auto [first, last] = clip_frames(p, s);
         if (first < last)
             out.emplace_back(first, last);
     }

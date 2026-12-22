@@ -99,6 +99,13 @@ int programme_frames(const Project &p);
 // The clip of `device` that has a picture at `frame`, or null. A cut may
 // only be made to an angle that has one; where a segment outlives its
 // clip the programme shows black.
+// The frames [first, last) of the programme a clip has a picture for:
+// the one answer for the track, the cut rules, the preview layout and
+// the export. (Two of them rounding differently would put a frame of
+// black, or of the wrong clip, at a clip's edge in one and not the
+// other.)
+std::pair<int, int> clip_frames(const Project &p, const Source &s);
+
 const Source *coverage(const Project &p, const std::string &device,
                        int frame);
 
