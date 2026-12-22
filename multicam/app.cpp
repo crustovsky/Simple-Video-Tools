@@ -911,14 +911,16 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             step_history(true);
         ImGui::SetItemTooltip("Ctrl+Shift+Z");
         ImGui::SameLine();
+        bool export_clicked = false;
         if (ImGui::Button("Export"))
-            want_export = true;
+            export_clicked = true;
         ImGui::SetItemTooltip("Render the programme to a video file "
                               "(Ctrl+E)");
         const bool marked = mark_in >= 0 && mark_out > mark_in;
-        // Scripted runs have no window to answer: they export at once,
-        // the marked range if there is one.
-        if (want_export && !smoke) {
+        // Scripted runs have no window to answer: Ctrl+E exports at
+        // once there, the marked range if there is one. (The button
+        // opens the window even then, so that it can be looked at.)
+        if (export_clicked || (want_export && !smoke)) {
             want_export = false;
             pause();
             show_export = true;
