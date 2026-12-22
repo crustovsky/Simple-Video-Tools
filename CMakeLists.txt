@@ -136,6 +136,7 @@ target_compile_options(trimmer PRIVATE -Wall -Wextra)
 add_library(multicam_core STATIC
   multicam/edit.cpp
   multicam/export.cpp
+  multicam/look.cpp
   multicam/project.cpp
   multicam/proxy.cpp
   multicam/sync.cpp
@@ -182,6 +183,7 @@ add_test(NAME trimmer_tests COMMAND trimmer_tests)
 add_executable(multicam_tests
   tests/test_multicam_edit.cpp
   tests/test_multicam_export.cpp
+  tests/test_multicam_look.cpp
   tests/test_multicam_project.cpp
   tests/test_multicam_proxy.cpp
   tests/test_multicam_sync.cpp

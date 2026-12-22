@@ -53,7 +53,8 @@ std::vector<std::pair<int, int>> covered_ranges(const Project &p,
 // whole frames by the caller; this takes whatever it is given.
 bool nudge_source(Project &p, const std::string &id, double delta);
 
-// Undo and redo over what editing can change: the cuts and the nudges.
+// Undo and redo over what editing can change: the cuts, the nudges,
+// the turns and the looks.
 class History {
 public:
     // Call before a change. A drag calls it once, on its first change.
@@ -65,6 +66,8 @@ private:
     struct State {
         std::vector<Cut> cuts;
         std::vector<double> nudges;  // parallel to Project::sources
+        std::vector<int> turns;      // likewise
+        std::map<std::string, Look> looks;
     };
     static State capture(const Project &p);
     static void restore(Project &p, const State &s);

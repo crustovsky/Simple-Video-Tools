@@ -77,6 +77,21 @@ const Source *Project::source(const std::string &id) const {
     return nullptr;
 }
 
+const Look &Project::look(const std::string &device) const {
+    static const Look none;
+    const auto it = looks.find(device);
+    return it == looks.end() ? none : it->second;
+}
+
+bool Project::hdr_output() const {
+    const Source *ref = nullptr;
+    for (const Source &s : sources)
+        if (s.device == main_device && s.has_video &&
+            (!ref || s.duration > ref->duration))
+            ref = &s;
+    return ref && is_hdr(ref->color_transfer);
+}
+
 double source_time(const Source &s, double t) {
     return (t - s.offset) * s.rate + s.nudge;
 }
@@ -395,6 +410,8 @@ std::string to_json(const Project &p, const std::string &dir) {
         });
         if (s.by_clock)
             sources.back()["by_clock"] = true;
+        if (s.turn)
+            sources.back()["turn"] = s.turn;
     }
     json cuts = json::array();
     for (const Cut &c : p.cuts)
@@ -412,6 +429,16 @@ std::string to_json(const Project &p, const std::string &dir) {
         {"sources", sources},
         {"cuts", cuts},
     };
+    json looks = json::object();
+    for (const auto &[device, l] : p.looks)
+        if (!l.neutral())
+            looks[device] = {{"warmth", l.warmth},
+                             {"tint", l.tint},
+                             {"brightness", l.brightness},
+                             {"contrast", l.contrast},
+                             {"saturation", l.saturation}};
+    if (!looks.empty())
+        doc["looks"] = looks;
     return doc.dump(2) + "\n";
 }
 
@@ -459,6 +486,7 @@ Project from_json(const std::string &text, const std::string &dir) {
             s.color_transfer = probe.value("color_transfer", "");
             s.created = probe.value("created", 0.0);
             s.by_clock = j.value("by_clock", false);
+            s.turn = ((j.value("turn", 0) % 4) + 4) % 4;
             s.offset = j.at("offset").get<double>();
             s.rate = j.at("rate").get<double>();
             s.confidence = j.at("confidence").get<double>();
@@ -476,6 +504,18 @@ Project from_json(const std::string &text, const std::string &dir) {
                 throw std::runtime_error("Unknown source " + *id);
         if (!video_devices.count(p.main_device))
             throw std::runtime_error("Unknown main device " + p.main_device);
+
+        if (doc.contains("looks"))
+            for (const auto &[device, j] : doc.at("looks").items()) {
+                Look l;
+                l.warmth = j.value("warmth", 0.0);
+                l.tint = j.value("tint", 0.0);
+                l.brightness = j.value("brightness", 0.0);
+                l.contrast = j.value("contrast", 1.0);
+                l.saturation = j.value("saturation", 1.0);
+                if (video_devices.count(device) && !l.neutral())
+                    p.looks[device] = l;
+            }
 
         for (const json &j : doc.at("cuts")) {
             Cut c{j.at("frame").get<int>(), j.at("angle").get<std::string>()};
