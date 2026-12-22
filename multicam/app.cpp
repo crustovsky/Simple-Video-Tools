@@ -303,6 +303,30 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             const std::string &smoke_script) {
     const bool smoke = !smoke_ppm.empty();
     Project project = load(project_path);
+    // Unsaved work is written beside the project every little while and
+    // removed on a save or a deliberate discard, so one that is still
+    // there, and newer than the project, is from a session that did not
+    // end properly (a crash, a power cut): carry on from it.
+    const std::string autosave_path = project_path + ".autosave";
+    // Scripted runs leave it alone unless asked, so that one test's
+    // edits never turn up in the next.
+    const bool autosaving =
+        !smoke || std::getenv("MULTICAM_SMOKE_AUTOSAVE") != nullptr;
+    bool restored = false;
+    {
+        std::error_code ec;
+        const auto kept = fs::last_write_time(autosave_path, ec);
+        if (autosaving && !ec &&
+            kept > fs::last_write_time(project_path, ec) && !ec) {
+            try {
+                project = load(autosave_path);
+                restored = true;
+            } catch (const std::exception &e) {
+                std::fprintf(stderr, "multicam: ignoring %s: %s\n",
+                             autosave_path.c_str(), e.what());
+            }
+        }
+    }
     const std::string dir =
         fs::absolute(project_path).lexically_normal().parent_path().string();
     const Grid grid = grid_for(project);
@@ -350,8 +374,13 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     int reload_frame = 0;     // where to come back after a rebuild
 
     History history;
-    bool dirty = false;
+    bool dirty = restored;
     bool title_dirty = false;
+    std::string autosaved = restored ? to_json(project, dir) : "";
+    bool autosave_exists = restored;
+    auto autosave_at = std::chrono::steady_clock::now();
+    const auto autosave_every =
+        smoke ? std::chrono::seconds(1) : std::chrono::seconds(20);
     std::string status = "Building proxies...";
     bool status_error = false;
     auto say = [&](std::string text, bool error = false) {
@@ -448,13 +477,42 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                                      project.looks));
                 view.command({"loadfile", proxies.edl});
                 loaded = true;
-                say("");
+                say(std::exchange(restored, false)
+                        ? "Carried on from unsaved work of the last "
+                          "session, which did not end properly. Save to "
+                          "keep it."
+                        : "");
                 if (smoke && !scripted)
                     view.set_flag("pause", false);
                 smoke_started = std::chrono::steady_clock::now();
             }
         }
         const bool busy = build.running();
+
+        // --- autosave ---------------------------------------------------
+        if (autosaving && dirty &&
+            std::chrono::steady_clock::now() - autosave_at >
+                autosave_every) {
+            autosave_at = std::chrono::steady_clock::now();
+            std::string now = to_json(project, dir);
+            if (now != autosaved) {
+                try {
+                    save(project, autosave_path);
+                    autosaved = std::move(now);
+                    autosave_exists = true;
+                } catch (const std::exception &e) {
+                    // A full or read-only disk: the session goes on,
+                    // and says why it is not being kept.
+                    say(std::string("Autosave failed: ") + e.what(), true);
+                }
+            }
+        } else if (!dirty && autosave_exists) {
+            // Saved, or the changes were undone by hand.
+            std::error_code ec;
+            fs::remove(autosave_path, ec);
+            autosave_exists = false;
+            autosaved.clear();
+        }
 
         // --- export -----------------------------------------------------
         if (picking.valid() &&
@@ -1577,6 +1635,12 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         picking.wait();
     if (dialogs)
         NFD_Quit();
+    // Closed with everything saved or deliberately discarded: nothing
+    // to carry over. (Closed any other way, the autosave stays.)
+    if (!dirty && autosave_exists) {
+        std::error_code ec;
+        fs::remove(autosave_path, ec);
+    }
     return 0;
 }
 

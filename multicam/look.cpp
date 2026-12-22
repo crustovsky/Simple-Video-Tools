@@ -99,11 +99,15 @@ bool is_hdr(const std::string &transfer) {
 }
 
 // The input is spelled out (HDR is BT.2020 in practice) because zscale
-// refuses a clip whose tags are incomplete.
+// refuses a clip whose tags are incomplete. Highlights lose their
+// colour as they near white (the tonemap filter's own default), as on
+// a display and in any player: with that switched off, white costumes
+// under coloured stage light came out the colour of the light, more
+// saturated than the phone itself ever showed them.
 std::string tonemap_filter(const std::string &transfer) {
     return "zscale=tin=" + transfer +
            ":min=bt2020nc:pin=bt2020:t=linear:npl=100,format=gbrpf32le,"
-           "zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+           "zscale=p=bt709,tonemap=tonemap=hable,"
            "zscale=t=bt709:m=bt709:r=tv,";
 }
 

@@ -307,6 +307,20 @@ window yet.
 - `Job`'s future is its last member so that it is destroyed, and its
   worker waited for, before the state the worker uses.
 
+## Autosave
+
+A long edit must not hang on remembering Ctrl+S. While there are unsaved
+changes the editor writes the project to `PROJECT.multicam.json.autosave`
+every 20 s (only when it differs from the last one written), and removes
+it on a save, on a deliberate discard, and when the changes are undone
+by hand. One that is still there at start, and newer than the project,
+is from a session that did not end properly: it is loaded in place of
+the project, the session starts with unsaved changes, and the status
+line says so. The project file itself is only ever written by a save.
+Scripted runs (`--smoke`) neither write nor read it unless
+`MULTICAM_SMOKE_AUTOSAVE` is set, so one test's edits never turn up in
+the next. A failed write (full disk) is reported and the session goes on.
+
 ## Proxies
 
 Built when the editor opens the project (not at import), cached in
@@ -394,8 +408,11 @@ tile the programme exactly. Then, per piece:
   never short.
 - **No picture:** black.
 - **HDR into SDR:** a PQ or HLG clip in an SDR programme is tone mapped
-  (zscale + tonemap, hable). Checked only as far as "runs and comes out
-  BT.709" on a synthetic HLG clip; judge the look on a real phone clip.
+  (`tonemap_filter`: zscale to linear BT.709, hable, highlights
+  desaturating as they near white). Checked on real iPhone HLG clips
+  and on a synthetic grey ramp, which stays exactly neutral. The gamut
+  conversion makes coloured light more saturated than the raw HLG
+  signal looks when shown unconverted; that is correct, not a cast.
   SDR into an HDR programme is refused.
 
 Every part is a video-only MPEG-TS file of an exact frame count

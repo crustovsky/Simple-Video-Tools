@@ -210,7 +210,7 @@ ProxySet proxy_paths(const Project &p, const Grid &g,
                                   (s.turn ? "|turn" + std::to_string(s.turn)
                                           : "") +
                                   (is_hdr(s.color_transfer) && !p.hdr_output()
-                                       ? "|sdr"
+                                       ? "|sdr2"
                                        : "")) +
                          ".mkv")
                 : "");

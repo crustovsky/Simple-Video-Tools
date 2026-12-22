@@ -146,6 +146,10 @@ anew in the export instead of copied, which the panel points out.
 | Ctrl+S / Ctrl+E | save / export |
 | F1 / F2 | keys / sync and settings |
 
+Unsaved work is also kept beside the project every 20 seconds
+(`.autosave`), and picked up at the next start if the editor did not
+close properly.
+
 The project is one `.multicam.json` file next to the recordings; preview
 copies and the export's cache live in a `proxies` folder beside it and
 can be deleted at any time. The recordings are never touched.
