@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "export.h"
@@ -312,4 +313,92 @@ TEST_CASE("export shows the right frame of the right angle throughout") {
     CHECK_THROWS(multicam::export_programme(
         p, dir.string(), (dir / "out.webm").string()));
     CHECK(!fs::exists(dir / "out.webm"));
+}
+
+TEST_CASE("export puts the master audio where the sync says") {
+    std::string ffmpeg;
+    try {
+        ffmpeg = paths::binary_path("ffmpeg");
+    } catch (const std::exception &) {
+        SKIP_UNLESS_REQUIRED("ffmpeg not found");
+    }
+    const support::TmpDir tmp("multicam-export-audio-test");
+    const fs::path &dir = tmp.path;
+    bool generating = true;
+    auto run = [&](std::vector<std::string> cmd) {
+        const subprocess::RunResult r = subprocess::run(cmd);
+        if (r.status != 0 && generating)
+            SKIP_UNLESS_REQUIRED("could not run " + subprocess::join(cmd) +
+                                 ": " + r.err);
+        if (r.status != 0)
+            FAIL("could not run " + subprocess::join(cmd) + ": " + r.err);
+    };
+    // Silence with two clicks (5 ms of tone) at 1.0 s and 2.5 s of the
+    // recording: where they land in the export is where the audio is.
+    run({ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+         "aevalsrc='if(between(t,1,1.005)+between(t,2.5,2.505),"
+         "0.8*sin(2*PI*2000*t),0)':s=48000:d=4",
+         (dir / "rec.wav").string()});
+    run({ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+         "testsrc=s=320x180:r=25", "-frames:v", "125", "-c:v", "libx264",
+         "-g", "10", "-pix_fmt", "yuv420p", (dir / "a.mp4").string()});
+    generating = false;
+
+    Project p = multicam::import_sources({
+        {"", (dir / "rec.wav").string()},
+        {"A", (dir / "a.mp4").string()},
+    });
+    p.main_device = "A";
+    p.sources[1].offset = 0.0;
+    p.cuts = {{0, "A"}};
+    REQUIRE(p.master_audio == p.sources[0].id);
+
+    // Where each click starts in the exported audio, in seconds.
+    auto clicks = [&](const std::string &video) {
+        const std::string raw = video + ".s16";
+        run({ffmpeg, "-v", "error", "-y", "-i", video, "-vn", "-ac", "1",
+             "-ar", "48000", "-f", "s16le", raw});
+        std::ifstream f(raw, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(f)),
+                                std::istreambuf_iterator<char>());
+        std::vector<double> at;
+        long quiet_until = 0;
+        for (size_t i = 0; i + 1 < bytes.size(); i += 2) {
+            const int v = static_cast<int16_t>(
+                static_cast<unsigned char>(bytes[i]) |
+                static_cast<unsigned char>(bytes[i + 1]) << 8);
+            const long n = static_cast<long>(i / 2);
+            // A quarter of the click's level: above what the codec
+            // smears ahead of it.
+            if (std::abs(v) > 6500 && n >= quiet_until) {
+                at.push_back(n / 48000.0);
+                quiet_until = n + 4800;
+            }
+        }
+        return at;
+    };
+    struct Case {
+        double offset, nudge, rate;
+    };
+    int n = 0;
+    for (const Case c : {Case{0.0, 0.0, 1.0}, Case{0.3, 0.0, 1.0},
+                         Case{-0.4, 0.0, 1.0}, Case{0.3, 0.2, 1.0},
+                         Case{0.0, 0.0, 1.01}}) {
+        CAPTURE(c.offset, c.nudge, c.rate);
+        Source &master = p.sources[0];
+        master.offset = c.offset;
+        master.nudge = c.nudge;
+        master.rate = c.rate;
+        const std::string out =
+            (dir / ("out" + std::to_string(n++) + ".mp4")).string();
+        multicam::export_programme(p, dir.string(), out);
+        const std::vector<double> found = clicks(out);
+        REQUIRE(found.size() == 2);
+        // Within 3 ms: a seventh of a frame, far below what is heard
+        // as out of sync, and above the codec's own smear.
+        CHECK(found[0] ==
+              Catch::Approx(multicam::global_time(master, 1.0)).margin(0.003));
+        CHECK(found[1] ==
+              Catch::Approx(multicam::global_time(master, 2.5)).margin(0.003));
+    }
 }
