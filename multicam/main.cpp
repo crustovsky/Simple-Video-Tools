@@ -28,6 +28,9 @@ const char *USAGE =
     "  multicam import PROJECT.multicam.json [DEVICE=]FILE...\n"
     "      Probe and sync the files and write a new project. Files in\n"
     "      separate folders are grouped by folder; DEVICE= overrides.\n"
+    "  multicam add PROJECT.multicam.json [DEVICE=]FILE...\n"
+    "      Sync more recordings into a project that is already being\n"
+    "      edited. Cuts, nudges and everything already placed stay.\n"
     "  multicam proxies PROJECT.multicam.json\n"
     "      Build the preview proxies that are missing.\n"
     "  multicam export PROJECT.multicam.json OUT.mp4\n"
@@ -121,7 +124,7 @@ int run(const std::vector<std::string> &args) {
         std::fprintf(stderr, "\n");
         return 0;
     }
-    if (args.size() >= 3 && args[0] == "import") {
+    if (args.size() >= 3 && (args[0] == "import" || args[0] == "add")) {
         std::vector<std::pair<std::string, std::string>> inputs;
         for (size_t i = 2; i < args.size(); i++) {
             const std::string &arg = args[i];
@@ -132,12 +135,26 @@ int run(const std::vector<std::string> &args) {
             else
                 inputs.emplace_back(arg.substr(0, eq), arg.substr(eq + 1));
         }
-        const multicam::Project p = multicam::create_project(
-            inputs, args[1],
-            [](int done, int total, const std::string &label) {
-                std::fprintf(stderr, "sync %d/%d  %s\n", done + 1, total,
-                             label.c_str());
-            });
+        const auto progress = [](int done, int total,
+                                 const std::string &label) {
+            std::fprintf(stderr, "sync %d/%d  %s\n", done + 1, total,
+                         label.c_str());
+        };
+        if (args[0] == "add") {
+            multicam::Project p = multicam::load(args[1]);
+            const std::vector<std::string> added = multicam::add_sources(
+                p, std::filesystem::absolute(args[1]).parent_path().string(),
+                inputs, progress);
+            multicam::save(p, args[1]);
+            print(p);
+            std::printf("added   %zu recording(s)%s\n", added.size(),
+                        added.size() < inputs.size()
+                            ? " (the rest were already in the project)"
+                            : "");
+            return 0;
+        }
+        const multicam::Project p =
+            multicam::create_project(inputs, args[1], progress);
         print(p);
         return 0;
     }

@@ -34,6 +34,7 @@ icons).
 ```sh
 multicam                                 # start window: new or open
 multicam import play.multicam.json rec/take.wav camA/*.MP4 phone=clip.mov
+multicam add play.multicam.json phone2/*.MOV   # recordings that came later
 multicam show play.multicam.json
 multicam proxies play.multicam.json      # optional; the editor does it too
 multicam play.multicam.json              # the editor
@@ -226,6 +227,23 @@ audio stream would otherwise read as early).
   independently, costing up to half a frame of sync each.
 - If no single source covers the whole event, chaining offsets through
   overlapping clips is v2.
+
+## Adding recordings later
+
+`multicam add PROJECT FILES` (`add_sources`) syncs more recordings into
+a project that is already being edited: footage from another phone that
+arrives the next day. The new files are aligned against the project's
+sync reference and placed on the timeline as it stands (the reference's
+offset, rate and nudge taken into account). Nothing already there
+moves: sources, nudges, cuts, programme length. Files the project
+already has are skipped, so the whole folder can be given again. A new
+device becomes a new tile. Short clips use the device's clock as in the
+first sync, with the project's existing clips of that device as anchors.
+
+Run it with the editor closed (the editor reads the project once, and
+its grid is fixed for the session); the next start builds the missing
+preview copies. There is no button for it in the editor or the start
+window yet.
 
 ## What the editor does when things go wrong
 

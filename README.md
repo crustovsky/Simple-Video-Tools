@@ -148,8 +148,13 @@ From a shell, for scripting:
 
 ```sh
 multicam import gig.multicam.json rec/room.wav wide/*.MP4 phone=clip.mov
+multicam add gig.multicam.json phone2/*.MOV
 multicam export gig.multicam.json gig.mp4
 ```
+
+`add` syncs recordings that arrive later into a project you are already
+editing (close the editor first). Your cuts and adjustments stay as they
+are; files the project already has are skipped.
 
 ## Building from source
 

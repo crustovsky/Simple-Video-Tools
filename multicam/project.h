@@ -114,6 +114,19 @@ using Progress =
 void sync_sources(Project &p, const Progress &progress = nullptr,
                   const std::atomic<bool> *cancel = nullptr);
 
+// Add recordings to a project that is already being edited: probe the
+// files, sync them against the project's reference and place them on
+// its timeline. Nothing already there moves: not the other sources,
+// their nudges, the cuts or the programme's length. Files the project
+// already has are skipped. A file's device is DEVICE when given, else
+// its folder's name (its own name when it lies beside the project).
+// Returns the ids added; the caller saves.
+std::vector<std::string> add_sources(
+    Project &p, const std::string &project_dir,
+    const std::vector<std::pair<std::string, std::string>> &inputs,
+    const Progress &progress = nullptr,
+    const std::atomic<bool> *cancel = nullptr);
+
 // Import, sync and save in one go: what "new project" means. Inputs are
 // {device, path} as for import_sources. Refuses to overwrite an existing
 // project file unless `replace` (a save dialog has already asked).
