@@ -26,6 +26,8 @@
 #include "cutter.h"
 #include "fonts.h"
 #include "edit.h"
+#include "job.h"
+#include "job_window.h"
 #include "export.h"
 #include "mpv_view.h"
 #include "project.h"
@@ -96,71 +98,6 @@ std::string timecode(int frame, double fps) {
                   s / 60 % 60, s % 60, frame % per);
     return buf;
 }
-
-// Long work on a worker thread: the proxy build, an export.
-struct Job {
-    using Work = std::function<void(const Progress &,
-                                    const std::atomic<bool> *)>;
-    std::atomic<bool> cancel{false};
-    std::atomic<int> done{0}, total{0};
-    std::mutex mutex;
-    std::string label;
-    // Last, so it is destroyed first: its destructor waits for the
-    // worker, which uses everything above.
-    std::future<std::string> result;  // error text; empty on success
-
-    // Leaving by an exception must not wait out a whole render.
-    ~Job() { cancel = true; }
-
-    void start(Work work, std::string cancelled) {
-        cancel = false;
-        done = total = 0;
-        result = std::async(std::launch::async, [this, work, cancelled] {
-            try {
-                work(
-                    [this](int d, int t, const std::string &l) {
-                        done = d;
-                        total = t;
-                        std::lock_guard<std::mutex> lock(mutex);
-                        label = l;
-                    },
-                    &cancel);
-            } catch (const cutter::ExportCancelled &) {
-                return cancelled;
-            } catch (const std::exception &e) {
-                return std::string(e.what());
-            }
-            return std::string();
-        });
-    }
-    bool running() const {
-        return result.valid() &&
-               result.wait_for(std::chrono::seconds(0)) !=
-                   std::future_status::ready;
-    }
-    // A centred progress window with a Cancel button.
-    void draw(const char *title) {
-        ImGui::OpenPopup(title);
-        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
-                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-        if (!ImGui::BeginPopupModal(title, nullptr,
-                                    ImGuiWindowFlags_AlwaysAutoResize |
-                                        ImGuiWindowFlags_NoMove))
-            return;
-        std::string text;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            text = label;
-        }
-        const int of = total;
-        ImGui::TextUnformatted(text.c_str());
-        ImGui::ProgressBar(of > 0 ? static_cast<float>(done) / of : 0.0f,
-                           ImVec2(ImGui::GetFontSize() * 22, 0));
-        if (ImGui::Button("Cancel"))
-            cancel = true;
-        ImGui::EndPopup();
-    }
-};
 
 // Ask where to save the export. Blocks, so it runs off the UI thread.
 // Empty when the dialog was cancelled or could not be shown.
@@ -378,7 +315,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     // proxies are small enough not to need it.
     ui::MpvView view({{"pause", "yes"}, {"hwdec", "no"}});
 
-    Job build;
+    background::Job build;
     auto start_build = [&] {
         build.start(
             [p = project, grid, proxies](const Progress &progress,
@@ -399,7 +336,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     else
         whole_name = fs::path(name).stem().string();
     whole_name += ".mp4";
-    Job exporting;
+    background::Job exporting;
     // A range of the programme to export alone (I and O), for a look at
     // one stretch without rendering everything. Frames [in, out); -1:
     // not set. Not kept in the project.
@@ -422,7 +359,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     // Adding recordings: pick, then sync them against the project. The
     // result is saved and the editor opened on it again (REOPEN).
     std::future<std::vector<std::string>> picking_add;
-    Job adding;
+    background::Job adding;
     std::shared_ptr<size_t> added = std::make_shared<size_t>(0);
     bool reopen = false;
     std::string export_path;
@@ -517,8 +454,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         }
 
         // --- preview (re)builds ----------------------------------------
-        if (build.result.valid() && !build.running()) {
-            const std::string error = build.result.get();
+        if (build.finished()) {
+            const std::string error = build.take();
             build_failed = !error.empty();
             if (!error.empty()) {
                 say(error, true);
@@ -593,8 +530,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             finding_blocker.wait_for(std::chrono::seconds(0)) ==
                 std::future_status::ready)
             copy_blocker = finding_blocker.get();
-        if (exporting.result.valid() && !exporting.running()) {
-            const std::string error = exporting.result.get();
+        if (exporting.finished()) {
+            const std::string error = exporting.take();
             if (error.empty())
                 say("Exported " + export_path);
             else
@@ -619,8 +556,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     },
                     "Adding cancelled.");
         }
-        if (adding.result.valid() && !adding.running()) {
-            const std::string error = adding.result.get();
+        if (adding.finished()) {
+            const std::string error = adding.take();
             if (!error.empty())
                 say(error, true);
             else if (*added == 0)
@@ -1780,11 +1717,11 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
 
         // --- modals -----------------------------------------------------
         if (busy)
-            build.draw("Preparing the preview");
+            ui::draw_job("Preparing the preview", build);
         else if (exporting.running() && !ask_close)
-            exporting.draw("Exporting");
+            ui::draw_job("Exporting", exporting);
         else if (adding.running())
-            adding.draw("Adding recordings");
+            ui::draw_job("Adding recordings", adding);
         // One question at a time: first the export, then the cuts.
         if (ask_close && exporting.running()) {
             ImGui::OpenPopup("Export running");
@@ -1853,8 +1790,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         // script and whatever it set off (a rebuild, a seek) are done.
         const bool smoke_over =
             scripted ? script.done() && !busy && !working && !stale &&
-                           target < 0 && !exporting.result.valid() &&
-                           !build.result.valid()
+                           target < 0 && !exporting.pending() &&
+                           !build.pending()
                      : std::chrono::steady_clock::now() - smoke_started >
                            std::chrono::seconds(3);
         if (smoke && loaded && smoke_over) {
@@ -1870,18 +1807,15 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
 
     // Don't leave ffmpeg running behind a closed window.
     build.cancel = true;
-    if (build.result.valid())
-        build.result.wait();
+    build.wait();
     exporting.cancel = true;
-    if (exporting.result.valid())
-        exporting.result.wait();
+    exporting.wait();
     if (picking.valid())
         picking.wait();
     if (picking_add.valid())
         picking_add.wait();
     adding.cancel = true;
-    if (adding.result.valid())
-        adding.result.wait();
+    adding.wait();
     if (dialogs)
         NFD_Quit();
     // Closed with everything saved or deliberately discarded: nothing

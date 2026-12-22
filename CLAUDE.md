@@ -10,7 +10,7 @@ does one job well and they chain through plain files.
 - `multicam/`: Simple Multicam Editor. Sync several recordings of one
   event, switch between angles, export one full-length edit. Complete
   loop, first shipped in 0.3.0.
-- `core/`: what the tools share without a UI. Binary lookup,
+- `core/`: what the tools share without a UI. Background jobs (`job.h`), binary lookup,
   subprocesses, probe, the smart-render export.
 - `ui/`: the window (GLFW + ImGui, fractional scaling) and the mpv video
   view, which both tools use. A fix to scaling, the video texture or

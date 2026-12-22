@@ -22,6 +22,7 @@
 #include <nfd.h>
 
 #include "cutter.h"
+#include "job.h"
 #include "project.h"
 #include "window.h"
 
@@ -149,13 +150,14 @@ std::string run_launcher(const std::string &smoke_ppm) {
         }
     const bool smoke_choice = step == Step::Probing;
 
-    std::atomic<bool> cancel{false};
-    std::atomic<int> done{0}, total{0};
-    std::mutex mutex;
-    std::string label;
-    // After what its worker uses, so that it is destroyed (and waited
-    // for) before them if this function is left by an exception.
-    std::future<std::string> work;  // error text; empty on success
+    // Lining up and saving. (What it works on is copied into it.)
+    background::Job work;
+    // A scripted run that also names a project file creates it, as if
+    // "Create project" had been pressed.
+    const char *smoke_create =
+        smoke_choice ? std::getenv("MULTICAM_SMOKE_NEW_PROJECT") : nullptr;
+    if (smoke_create)
+        project_path = smoke_create;
 
     int frames = 0;
     while (!window.should_close() && result.empty()) {
@@ -300,54 +302,34 @@ std::string run_launcher(const std::string &smoke_ppm) {
                 "The recording heard in the film from start to end; its "
                 "length is the film's. The others are lined up to it.");
             ImGui::Spacing();
-            if (ImGui::Button("Create project")) {
+            if (ImGui::Button("Create project") || smoke_create) {
                 step = Step::Working;
-                cancel = false;
-                done = total = 0;
-                work = std::async(std::launch::async, [&] {
-                    try {
-                        Project p = draft;
+                work.start(
+                    [p = draft, main_choice, master_choice, project_path](
+                        const background::Job::Report &report,
+                        const std::atomic<bool> *cancel) mutable {
                         choose_roles(p, main_choice, master_choice);
-                        sync_sources(
-                            p,
-                            [&](int d, int t, const std::string &l) {
-                                done = d;
-                                total = t;
-                                std::lock_guard<std::mutex> lock(mutex);
-                                label = l;
-                            },
-                            &cancel);
+                        sync_sources(p, report, cancel);
                         save(p, project_path);
-                    } catch (const std::exception &e) {
-                        // Sync and probing report a cancel as an error
-                        // of their own; say it the same way for all.
-                        return cancel ? std::string("Cancelled.")
-                                      : std::string(e.what());
-                    }
-                    return std::string();
-                });
+                    },
+                    "Cancelled.");
             }
             ImGui::SameLine();
             if (ImGui::Button("Cancel"))
                 step = Step::Idle;
         }
         if (step == Step::Working) {
-            std::string text;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                text = label;
-            }
-            const int of = total;
+            const int of = work.total();
             ImGui::Spacing();
             ImGui::Text("Lining up %zu recordings: %s", recordings.size(),
-                        text.c_str());
-            ImGui::ProgressBar(of > 0 ? static_cast<float>(done) / of : 0.0f,
-                               ImVec2(-1, 0));
+                        work.label().c_str());
+            ImGui::ProgressBar(
+                of > 0 ? static_cast<float>(work.done()) / of : 0.0f,
+                ImVec2(-1, 0));
             if (ImGui::Button("Cancel"))
-                cancel = true;
-            if (work.wait_for(std::chrono::seconds(0)) ==
-                std::future_status::ready) {
-                error = work.get();
+                work.cancel = true;
+            if (work.finished()) {
+                error = work.take();
                 step = Step::Idle;
                 if (error.empty())
                     result = project_path;
@@ -363,8 +345,9 @@ std::string run_launcher(const std::string &smoke_ppm) {
         ImGui::End();
         window.render();
         // A scripted run that shows the choice waits for it to appear.
-        if (smoke && smoke_choice && step != Step::Choose &&
-            step != Step::Idle)
+        if (smoke && smoke_choice &&
+            (smoke_create ? step != Step::Idle
+                          : step != Step::Choose && step != Step::Idle))
             frames = 0;
         if (smoke && ++frames >= 5) {
             window.save_ppm(smoke_ppm);
@@ -372,9 +355,8 @@ std::string run_launcher(const std::string &smoke_ppm) {
         }
         window.swap();
     }
-    cancel = true;
-    if (work.valid())
-        work.wait();
+    work.cancel = true;
+    work.wait();
     // A dialog still open keeps its thread; wait for the user to close it.
     if (picking.valid())
         picking.wait();
