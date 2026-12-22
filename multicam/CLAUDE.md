@@ -35,6 +35,7 @@ icons).
 multicam                                 # start window: new or open
 multicam import play.multicam.json rec/take.wav camA/*.MP4 phone=clip.mov
 multicam add play.multicam.json phone2/*.MOV   # recordings that came later
+multicam match play.multicam.json phone camA   # phone's colour toward camA's
 multicam show play.multicam.json
 multicam proxies play.multicam.json      # optional; the editor does it too
 multicam play.multicam.json              # the editor
@@ -228,6 +229,53 @@ audio stream would otherwise read as early).
 - If no single source covers the whole event, chaining offsets through
   overlapping clips is v2.
 
+## Looks: colour correction and turned clips
+
+`look.{h,cpp}`. Cameras at one event rarely agree on colour (the first
+real shoot: two Sonys strongly yellow under hall lighting, iPhones near
+neutral in HLG). A **look** per device brings them together; a **turn**
+per clip fixes a recording whose orientation tag is wrong (a phone held
+landscape that tagged itself portrait).
+
+- **Data, not files.** `"looks": {device: {warmth, tint, brightness,
+  contrast, saturation}}` and `"turn": 0..3` on a source, both in the
+  project file and both left out when neutral. Corrected copies of the
+  footage are never written.
+- **One filter, two places.** `look_filter()` is the only place a look
+  becomes pixels: gains per channel (warmth, tint; normalised so grey
+  keeps its luma), saturation as a mix with luma, both in one
+  `colorchannelmixer`, then contrast and brightness in `lutrgb`, all in
+  RGB with the BT.709 matrix spelled out both ways (left to itself the
+  conversion assumes BT.601 for untagged video). The preview runs it
+  per tile inside the `lavfi-complex` graph at 8 bits; the export runs
+  the same chain at 16. `apply_look()` is the same arithmetic on one
+  pixel, and a test holds ffmpeg to it.
+- **A look needs no new proxies**: changing one sets the graph again
+  (at most every 150 ms while a slider moves) and redraws the frame.
+  The output view is cut from the same texture, so it shows the look
+  too. A turn does need its clip's proxy made again.
+- **Proxies are the picture before the look**: turned, and HDR brought
+  down to SDR with the export's own `tonemap_filter` when the output is
+  SDR. Before this they held the HLG picture as it was, which is not
+  what the export produces, and a look cannot be judged on that.
+- **Match** (`match_devices`, `match_look`): frames of both devices'
+  proxies at up to 16 moments both were recording (the sync says which)
+  are reduced to means and covariances; the look whose gains,
+  saturation, contrast and brightness carry one set of statistics onto
+  the other is solved for in a few rounds. Exact when one camera is the
+  other seen through a look and nothing clips (tested); a starting
+  point in practice, since the cameras frame the scene differently.
+  Padding and crushed black are left out of the statistics.
+- **The main camera pays for a look.** Corrected or turned, its pieces
+  are encoded instead of copied (`copyable` is false): slower, and no
+  longer bit-exact. The Look panel says so when it applies. Other
+  angles are encoded anyway, so their looks cost nothing.
+- Undo covers looks and turns (one step per slider drag).
+- This is correction, not grading: no curves, masks, LUTs or per-clip
+  looks. If cameras need more than five numbers to sit together, that
+  is a job for a grading tool after the export.
+- CLI: `multicam match PROJECT DEVICE TARGET`.
+
 ## Adding recordings later
 
 `multicam add PROJECT FILES` (`add_sources`) syncs more recordings into
@@ -258,6 +306,20 @@ window yet.
   export silently.
 - `Job`'s future is its last member so that it is destroyed, and its
   worker waited for, before the state the worker uses.
+
+## Autosave
+
+A long edit must not hang on remembering Ctrl+S. While there are unsaved
+changes the editor writes the project to `PROJECT.multicam.json.autosave`
+every 20 s (only when it differs from the last one written), and removes
+it on a save, on a deliberate discard, and when the changes are undone
+by hand. One that is still there at start, and newer than the project,
+is from a session that did not end properly: it is loaded in place of
+the project, the session starts with unsaved changes, and the status
+line says so. The project file itself is only ever written by a save.
+Scripted runs (`--smoke`) neither write nor read it unless
+`MULTICAM_SMOKE_AUTOSAVE` is set, so one test's edits never turn up in
+the next. A failed write (full disk) is reported and the session goes on.
 
 ## Proxies
 
@@ -346,8 +408,11 @@ tile the programme exactly. Then, per piece:
   never short.
 - **No picture:** black.
 - **HDR into SDR:** a PQ or HLG clip in an SDR programme is tone mapped
-  (zscale + tonemap, hable). Checked only as far as "runs and comes out
-  BT.709" on a synthetic HLG clip; judge the look on a real phone clip.
+  (`tonemap_filter`: zscale to linear BT.709, hable, highlights
+  desaturating as they near white). Checked on real iPhone HLG clips
+  and on a synthetic grey ramp, which stays exactly neutral. The gamut
+  conversion makes coloured light more saturated than the raw HLG
+  signal looks when shown unconverted; that is correct, not a cast.
   SDR into an HDR programme is refused.
 
 Every part is a video-only MPEG-TS file of an exact frame count

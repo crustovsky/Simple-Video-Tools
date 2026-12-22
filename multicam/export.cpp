@@ -28,21 +28,6 @@ std::string join(const std::vector<std::string> &words) {
     return out;
 }
 
-bool is_hdr(const std::string &transfer) {
-    return transfer == "smpte2084" || transfer == "arib-std-b67";
-}
-
-// HDR (PQ or HLG) down to SDR BT.709, so a phone's HDR clip doesn't come
-// out grey next to an SDR camera. Needs ffmpeg built with zimg. The
-// input is spelled out (HDR is BT.2020 in practice) because zscale
-// refuses a clip whose tags are incomplete.
-std::string tonemap(const std::string &transfer) {
-    return "zscale=tin=" + transfer +
-           ":min=bt2020nc:pin=bt2020:t=linear:npl=100,format=gbrpf32le,"
-           "zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
-           "zscale=t=bt709:m=bt709:r=tv,";
-}
-
 // What the export knows about one source file.
 struct Scan {
     cutter::VideoInfo info;
@@ -148,6 +133,10 @@ private:
                 i.pix_fmt == format_.pix_fmt && s.width == ref->width &&
                 s.height == ref->height &&
                 std::abs(i.fps - p_.fps()) < 1e-6;
+            // A corrected or turned picture is new pixels: it cannot
+            // be copied, only encoded.
+            scan.copyable = scan.copyable && s.turn == 0 &&
+                            p_.look(s.device).neutral();
             if (scan.copyable) {
                 scan.keyframes = cutter::keyframes(s.path, cancel_);
                 scan.info.open_gop =
@@ -231,9 +220,12 @@ private:
             std::snprintf(rate, sizeof rate, "setpts=PTS/%.9f,", s.rate);
             vf += rate;
         }
+        vf += turn_filter(s.turn);
         if (is_hdr(s.color_transfer) &&
             !is_hdr(format_.color_transfer.value_or("")))
-            vf += tonemap(s.color_transfer);
+            vf += tonemap_filter(s.color_transfer);
+        // The device's colour correction, as the preview showed it.
+        vf += look_filter(p_.look(s.device), true);
         vf += "fps=" + fps_text() + "," + fit_filter(width_, height_) +
               ",tpad=stop=-1:stop_mode=clone";
         std::vector<std::string> cmd = ffmpeg();

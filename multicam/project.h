@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "look.h"
 #include "sync.h"
 
 namespace multicam {
@@ -51,6 +52,9 @@ struct Source {
     // Placed from the device's clock relative to its other clips, the
     // sound alone having been too little to find it (a very short clip).
     bool by_clock = false;
+    // Quarter turns clockwise on top of what the file's own tag says,
+    // 0..3: for a clip recorded with the phone's orientation misread.
+    int turn = 0;
 };
 
 struct Cut {
@@ -67,6 +71,12 @@ struct Project {
     std::string sync_reference;  // source id the others were aligned to
     std::vector<Source> sources;
     std::vector<Cut> cuts;  // sorted; the first is at frame 0
+    // Colour correction per device; a device not listed is untouched.
+    std::map<std::string, Look> looks;
+
+    const Look &look(const std::string &device) const;
+    // Whether the output is HDR: the main camera's longest clip decides.
+    bool hdr_output() const;
 
     double fps() const { return static_cast<double>(fps_num) / fps_den; }
     const Source *source(const std::string &id) const;

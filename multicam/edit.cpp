@@ -118,16 +118,21 @@ bool nudge_source(Project &p, const std::string &id, double delta) {
 }
 
 History::State History::capture(const Project &p) {
-    State s{p.cuts, {}};
-    for (const Source &src : p.sources)
+    State s{p.cuts, {}, {}, p.looks};
+    for (const Source &src : p.sources) {
         s.nudges.push_back(src.nudge);
+        s.turns.push_back(src.turn);
+    }
     return s;
 }
 
 void History::restore(Project &p, const State &s) {
     p.cuts = s.cuts;
-    for (size_t i = 0; i < p.sources.size() && i < s.nudges.size(); i++)
+    for (size_t i = 0; i < p.sources.size() && i < s.nudges.size(); i++) {
         p.sources[i].nudge = s.nudges[i];
+        p.sources[i].turn = s.turns[i];
+    }
+    p.looks = s.looks;
 }
 
 void History::checkpoint(const Project &p) {

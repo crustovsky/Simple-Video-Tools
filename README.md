@@ -118,7 +118,16 @@ the track shows where.
 
 When a match is weak (a camera far from the sound, a clip with no
 audio), "Sync & settings" (`F2`) shows it, and a recording can be nudged
-by frames against the others.
+by frames against the others. A clip that plays sideways or upside down
+(a phone that misread how it was held) is turned there too.
+
+Cameras rarely agree on colour. "Look" gives each camera a correction:
+warmth, tint, brightness, contrast and saturation, with "Match to" to
+set a starting point from another camera at moments both were
+recording. The numbers live in the project file; the recordings are
+never rewritten, and the correction is applied in the preview and in
+the export. Correcting the main camera means its picture is encoded
+anew in the export instead of copied, which the panel points out.
 
 | Key | Does |
 |---|---|
@@ -137,6 +146,10 @@ by frames against the others.
 | Ctrl+S / Ctrl+E | save / export |
 | F1 / F2 | keys / sync and settings |
 
+Unsaved work is also kept beside the project every 20 seconds
+(`.autosave`), and picked up at the next start if the editor did not
+close properly.
+
 The project is one `.multicam.json` file next to the recordings; preview
 copies and the export's cache live in a `proxies` folder beside it and
 can be deleted at any time. The recordings are never touched.
@@ -151,6 +164,9 @@ multicam import gig.multicam.json rec/room.wav wide/*.MP4 phone=clip.mov
 multicam add gig.multicam.json phone2/*.MOV
 multicam export gig.multicam.json gig.mp4
 ```
+
+`match` sets one camera's colour correction from another's (the same
+thing as "Match to" in the editor's Look panel).
 
 `add` syncs recordings that arrive later into a project you are already
 editing (close the editor first). Your cuts and adjustments stay as they

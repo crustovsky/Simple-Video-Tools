@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -79,7 +80,17 @@ std::string hash_hex(const std::string &text);
 std::string edl_text(const Project &p, const Grid &g, const ProxySet &set);
 
 // The lavfi-complex graph stacking vid1..vidN into the grid and routing
-// the audio, if there is any.
-std::string lavfi_graph(const Grid &g, bool has_audio);
+// the audio, if there is any. Each tile passes through its device's
+// look on the way, so a look shows at once and needs no new proxies.
+std::string lavfi_graph(const Grid &g, bool has_audio,
+                        const std::map<std::string, Look> &looks = {});
+
+// The look that brings device `from` to resemble device `to`, measured
+// on their preview copies at moments both were recording (the sync
+// says which those are). Throws when they never overlap or a preview
+// copy is missing.
+Look match_devices(const Project &p, const ProxySet &set,
+                   const std::string &from, const std::string &to,
+                   const std::atomic<bool> *cancel = nullptr);
 
 }  // namespace multicam

@@ -12,6 +12,7 @@
 
 #include "cutter.h"
 #include "paths.h"
+#include "subprocess.h"
 
 namespace multicam {
 
@@ -90,9 +91,16 @@ void build_video(const Project &p, const Grid &g, const Source &s,
         "-map", "0:v:0", "-an", "-sn", "-vf",
         // Clock rate first, then constant frame rate from time 0 (a video
         // stream that starts late is padded with its first frame, so
-        // proxy time stays source time), then the tile.
+        // proxy time stays source time), then the tile. The picture is
+        // what the export will make of it, before any look: turned if
+        // the clip is marked so, and HDR brought down to the output's
+        // range, since a look is judged and matched on this.
         "setpts=PTS/" + fmt("%.9f", s.rate) + ",fps=" + fps_text(p) +
-            ":start_time=0," + fit_filter(g.tile_w, g.tile_h)};
+            ":start_time=0," + turn_filter(s.turn) +
+            (is_hdr(s.color_transfer) && !p.hdr_output()
+                 ? tonemap_filter(s.color_transfer)
+                 : std::string()) +
+            fit_filter(g.tile_w, g.tile_h)};
     cmd.insert(cmd.end(), H264.begin(), H264.end());
     render(std::move(cmd), "matroska", out, cancel, on_frame);
 }
@@ -196,7 +204,14 @@ ProxySet proxy_paths(const Project &p, const Grid &g,
             s.has_video
                 ? in_dir(s.id + "-" +
                          hash_hex(file_key(s.path, project_dir) + "|" + tile + "|" +
-                                  fmt("%.9f", s.rate)) +
+                                  fmt("%.9f", s.rate) +
+                                  // Older proxies (no turn, HDR left
+                                  // as it was) keep their names.
+                                  (s.turn ? "|turn" + std::to_string(s.turn)
+                                          : "") +
+                                  (is_hdr(s.color_transfer) && !p.hdr_output()
+                                       ? "|sdr2"
+                                       : "")) +
                          ".mkv")
                 : "");
     if (const Source *master = p.source(p.master_audio))
@@ -321,15 +336,76 @@ std::string edl_text(const Project &p, const Grid &g, const ProxySet &set) {
     return out;
 }
 
-std::string lavfi_graph(const Grid &g, bool has_audio) {
+Look match_devices(const Project &p, const ProxySet &set,
+                   const std::string &from, const std::string &to,
+                   const std::atomic<bool> *cancel) {
+    constexpr int WANT = 16;  // moments compared, spread over the overlap
+    const int total = programme_frames(p);
+    std::vector<int> both;
+    for (int f = 0; f < total; f += std::max(1, static_cast<int>(p.fps())))
+        if (coverage(p, from, f) && coverage(p, to, f))
+            both.push_back(f);
+    if (both.empty())
+        throw std::runtime_error(from + " and " + to +
+                                 " never record at the same time, so "
+                                 "there is nothing to compare.");
+    auto frame_of = [&](const std::string &device, int f,
+                        ColourStats into) {
+        const Source *s = coverage(p, device, f);
+        const size_t index = static_cast<size_t>(s - p.sources.data());
+        if (!fs::exists(set.video[index]))
+            throw std::runtime_error("The preview copy of " + s->id +
+                                     " is not built yet.");
+        // Proxy time is source time with the clock rate taken out.
+        const subprocess::RunResult r = subprocess::run_streaming(
+            {paths::binary_path("ffmpeg"), "-v", "error", "-ss",
+             fmt("%.6f", source_time(*s, f / p.fps()) / s->rate), "-i",
+             set.video[index], "-frames:v", "1", "-vf",
+             "scale=96:54,format=rgb24", "-f", "rawvideo", "-"},
+            nullptr, cancel, nullptr);
+        if (cancel && cancel->load())
+            throw cutter::ExportCancelled();
+        if (r.status != 0)
+            throw std::runtime_error("Could not read a frame of " + s->id +
+                                     ":\n" + r.err);
+        return colour_stats(
+            std::vector<unsigned char>(r.out.begin(), r.out.end()), into);
+    };
+    ColourStats a, b;
+    const size_t step = std::max<size_t>(1, both.size() / WANT);
+    for (size_t i = step / 2; i < both.size(); i += step) {
+        a = frame_of(from, both[i], a);
+        b = frame_of(to, both[i], b);
+    }
+    return match_look(a, b);
+}
+
+std::string lavfi_graph(const Grid &g, bool has_audio,
+                        const std::map<std::string, Look> &looks) {
     const size_t n = g.devices.size();
+    // Each tile through its device's look first, if it has one.
     std::string graph;
+    std::vector<std::string> pads;
+    for (size_t i = 0; i < n; i++) {
+        const std::string in = "[vid" + std::to_string(i + 1) + "]";
+        const auto it = looks.find(g.devices[i]);
+        std::string f =
+            it == looks.end() ? "" : look_filter(it->second, false);
+        if (f.empty()) {
+            pads.push_back(in);
+            continue;
+        }
+        f.pop_back();  // the trailing comma
+        const std::string out = "[look" + std::to_string(i + 1) + "]";
+        graph += in + f + out + ";";
+        pads.push_back(out);
+    }
     if (n == 1) {
-        graph = "[vid1]null[vo]";
+        graph += pads[0] + "null[vo]";
     } else {
         std::string layout;
         for (size_t i = 0; i < n; i++) {
-            graph += "[vid" + std::to_string(i + 1) + "]";
+            graph += pads[i];
             layout += (i ? "|" : "") +
                       std::to_string((i % g.cols) * g.tile_w) + "_" +
                       std::to_string((i / g.cols) * g.tile_h);

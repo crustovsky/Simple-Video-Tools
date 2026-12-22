@@ -33,6 +33,9 @@ const char *USAGE =
     "      edited. Cuts, nudges and everything already placed stay.\n"
     "  multicam proxies PROJECT.multicam.json\n"
     "      Build the preview proxies that are missing.\n"
+    "  multicam match PROJECT.multicam.json DEVICE TARGET\n"
+    "      Set DEVICE's colour correction so that it resembles TARGET,\n"
+    "      measured where both were recording. Needs the proxies.\n"
     "  multicam export PROJECT.multicam.json OUT.mp4\n"
     "      Render the programme from the original files.\n"
     "  multicam show PROJECT.multicam.json\n";
@@ -110,6 +113,21 @@ int run(const std::vector<std::string> &args) {
         std::fprintf(stderr, "\n");
         std::printf("%s\n--lavfi-complex=%s\n", set.edl.c_str(),
                     multicam::lavfi_graph(g, !set.audio.empty()).c_str());
+        return 0;
+    }
+    if (args.size() == 4 && args[0] == "match") {
+        multicam::Project p = multicam::load(args[1]);
+        const multicam::Grid g = multicam::grid_for(p);
+        const multicam::ProxySet set = multicam::proxy_paths(
+            p, g, std::filesystem::absolute(args[1]).parent_path().string());
+        const multicam::Look l =
+            multicam::match_devices(p, set, args[2], args[3]);
+        p.looks[args[2]] = l;
+        multicam::save(p, args[1]);
+        std::printf("%s to %s: warmth %+.2f  tint %+.2f  brightness %+.2f  "
+                    "contrast %.2f  saturation %.2f\n",
+                    args[2].c_str(), args[3].c_str(), l.warmth, l.tint,
+                    l.brightness, l.contrast, l.saturation);
         return 0;
     }
     if (args.size() == 3 && args[0] == "export") {

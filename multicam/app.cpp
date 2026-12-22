@@ -12,6 +12,7 @@
 #include <future>
 #include <mutex>
 #include <stdexcept>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -302,6 +303,30 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             const std::string &smoke_script) {
     const bool smoke = !smoke_ppm.empty();
     Project project = load(project_path);
+    // Unsaved work is written beside the project every little while and
+    // removed on a save or a deliberate discard, so one that is still
+    // there, and newer than the project, is from a session that did not
+    // end properly (a crash, a power cut): carry on from it.
+    const std::string autosave_path = project_path + ".autosave";
+    // Scripted runs leave it alone unless asked, so that one test's
+    // edits never turn up in the next.
+    const bool autosaving =
+        !smoke || std::getenv("MULTICAM_SMOKE_AUTOSAVE") != nullptr;
+    bool restored = false;
+    {
+        std::error_code ec;
+        const auto kept = fs::last_write_time(autosave_path, ec);
+        if (autosaving && !ec &&
+            kept > fs::last_write_time(project_path, ec) && !ec) {
+            try {
+                project = load(autosave_path);
+                restored = true;
+            } catch (const std::exception &e) {
+                std::fprintf(stderr, "multicam: ignoring %s: %s\n",
+                             autosave_path.c_str(), e.what());
+            }
+        }
+    }
     const std::string dir =
         fs::absolute(project_path).lexically_normal().parent_path().string();
     const Grid grid = grid_for(project);
@@ -349,8 +374,13 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     int reload_frame = 0;     // where to come back after a rebuild
 
     History history;
-    bool dirty = false;
+    bool dirty = restored;
     bool title_dirty = false;
+    std::string autosaved = restored ? to_json(project, dir) : "";
+    bool autosave_exists = restored;
+    auto autosave_at = std::chrono::steady_clock::now();
+    const auto autosave_every =
+        smoke ? std::chrono::seconds(1) : std::chrono::seconds(20);
     std::string status = "Building proxies...";
     bool status_error = false;
     auto say = [&](std::string text, bool error = false) {
@@ -379,6 +409,19 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     bool drag_recorded = false;
 
     bool show_help = false, show_sync = false, ask_close = false;
+    bool show_look = false;
+    // The looks the preview graph was last built with, and when: the
+    // graph follows the project a few times a second while a slider
+    // moves, and after an undo.
+    std::map<std::string, Look> shown_looks = project.looks;
+    std::chrono::steady_clock::time_point looks_shown_at{};
+    bool look_recorded = false;  // this slider drag has its undo step
+    std::map<std::string, int> match_target;  // per device: index chosen
+    struct Matched {
+        std::string device, error;
+        Look look;
+    };
+    std::future<Matched> matching;
     std::chrono::steady_clock::time_point smoke_started{};
     Script script(smoke_script);
     const bool scripted = smoke && !smoke_script.empty();
@@ -430,16 +473,46 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                               reload_frame / fps);
                 view.set("start", start);
                 view.set("lavfi-complex",
-                         lavfi_graph(grid, !proxies.audio.empty()));
+                         lavfi_graph(grid, !proxies.audio.empty(),
+                                     project.looks));
                 view.command({"loadfile", proxies.edl});
                 loaded = true;
-                say("");
+                say(std::exchange(restored, false)
+                        ? "Carried on from unsaved work of the last "
+                          "session, which did not end properly. Save to "
+                          "keep it."
+                        : "");
                 if (smoke && !scripted)
                     view.set_flag("pause", false);
                 smoke_started = std::chrono::steady_clock::now();
             }
         }
         const bool busy = build.running();
+
+        // --- autosave ---------------------------------------------------
+        if (autosaving && dirty &&
+            std::chrono::steady_clock::now() - autosave_at >
+                autosave_every) {
+            autosave_at = std::chrono::steady_clock::now();
+            std::string now = to_json(project, dir);
+            if (now != autosaved) {
+                try {
+                    save(project, autosave_path);
+                    autosaved = std::move(now);
+                    autosave_exists = true;
+                } catch (const std::exception &e) {
+                    // A full or read-only disk: the session goes on,
+                    // and says why it is not being kept.
+                    say(std::string("Autosave failed: ") + e.what(), true);
+                }
+            }
+        } else if (!dirty && autosave_exists) {
+            // Saved, or the changes were undone by hand.
+            std::error_code ec;
+            fs::remove(autosave_path, ec);
+            autosave_exists = false;
+            autosaved.clear();
+        }
 
         // --- export -----------------------------------------------------
         if (picking.valid() &&
@@ -537,10 +610,13 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             seek(cut_frame - static_cast<int>(pre_roll * fps));
             play_on_land = true;
         };
+        // What the preview copies and their layout depend on.
         auto nudges = [&] {
             std::vector<double> out;
-            for (const Source &s : project.sources)
+            for (const Source &s : project.sources) {
                 out.push_back(s.nudge);
+                out.push_back(s.turn);
+            }
             return out;
         };
         // Undo or redo; the preview is laid out again only if a nudge
@@ -820,6 +896,11 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         ImGui::SetItemTooltip(
             "Sync confidence, manual nudges, switching and replay timing "
             "(F2)");
+        ImGui::SameLine();
+        if (ImGui::Button("Look"))
+            show_look = !show_look;
+        ImGui::SetItemTooltip(
+            "Colour correction per camera, to make them sit together");
         ImGui::SameLine();
         if (ImGui::Button("Help"))
             show_help = !show_help;
@@ -1203,7 +1284,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     "recording. Video moves in frames, audio in "
                     "milliseconds.",
                     audiosync::MIN_CONFIDENCE);
-                if (ImGui::BeginTable("sources", 5,
+                if (ImGui::BeginTable("sources", 6,
                                       ImGuiTableFlags_RowBg |
                                           ImGuiTableFlags_SizingStretchProp)) {
                     ImGui::TableSetupColumn("Source");
@@ -1211,6 +1292,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     ImGui::TableSetupColumn("Confidence");
                     ImGui::TableSetupColumn("Drift");
                     ImGui::TableSetupColumn("Nudge");
+                    ImGui::TableSetupColumn("Turn");
                     ImGui::TableHeadersRow();
                     for (size_t i = 0; i < project.sources.size(); i++) {
                         const Source &s = project.sources[i];
@@ -1256,6 +1338,27 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                                 stale = true;
                             }
                         }
+                        ImGui::TableNextColumn();
+                        if (s.has_video) {
+                            char label[16];
+                            std::snprintf(label, sizeof label, "%d°",
+                                          s.turn * 90);
+                            if (ImGui::Button(label) && !busy) {
+                                pause();
+                                const std::string id = s.id;
+                                edit([&](Project &p) {
+                                    for (Source &o : p.sources)
+                                        if (o.id == id)
+                                            o.turn = (o.turn + 1) % 4;
+                                    return true;
+                                });
+                                stale = true;
+                            }
+                            ImGui::SetItemTooltip(
+                                "Turn this clip a quarter clockwise: for a "
+                                "recording that plays sideways or upside "
+                                "down. Its preview copy is made again.");
+                        }
                         ImGui::PopID();
                     }
                     ImGui::EndTable();
@@ -1275,6 +1378,149 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                                    0.5f, 5.0f, "%.1f");
             }
             ImGui::End();
+        }
+
+        // --- looks ------------------------------------------------------
+        if (matching.valid() &&
+            matching.wait_for(std::chrono::seconds(0)) ==
+                std::future_status::ready) {
+            const Matched m = matching.get();
+            if (!m.error.empty()) {
+                say(m.error, true);
+            } else {
+                edit([&](Project &p) {
+                    if (m.look.neutral())
+                        p.looks.erase(m.device);
+                    else
+                        p.looks[m.device] = m.look;
+                    return true;
+                });
+                say(m.device + " matched. Adjust by eye from here.");
+            }
+        }
+        if (show_look) {
+            ImGui::SetNextWindowSize(
+                ImVec2(ImGui::GetFontSize() * 30, 0), ImGuiCond_Appearing);
+            if (ImGui::Begin("Look", &show_look,
+                             ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_NoCollapse)) {
+                ImGui::TextWrapped(
+                    "Colour correction per camera. Nothing is written to "
+                    "the recordings: the numbers are kept in the project "
+                    "and applied in this preview and in the export.");
+                if (!project.look(project.main_device).neutral())
+                    ImGui::TextColored(
+                        ImVec4(1.0f, 0.75f, 0.35f, 1.0f),
+                        "%s is the main camera: corrected, it is encoded "
+                        "anew in the export instead of copied (slower, "
+                        "no longer bit-exact).",
+                        project.main_device.c_str());
+                struct Control {
+                    const char *label;
+                    double Look::*field;
+                    float lo, hi;
+                    const char *tip;
+                };
+                static const Control controls[] = {
+                    {"warmth", &Look::warmth, -1.0f, 1.0f,
+                     "Left cooler (bluer), right warmer (yellower)."},
+                    {"tint", &Look::tint, -1.0f, 1.0f,
+                     "Left greener, right more magenta."},
+                    {"brightness", &Look::brightness, -0.5f, 0.5f, ""},
+                    {"contrast", &Look::contrast, 0.5f, 2.0f, ""},
+                    {"saturation", &Look::saturation, 0.0f, 2.0f, ""},
+                };
+                for (size_t d = 0; d < grid.devices.size(); d++) {
+                    const std::string &device = grid.devices[d];
+                    ImGui::PushID(static_cast<int>(d));
+                    ImGui::SeparatorText(
+                        (std::to_string(d + 1) + "  " + device).c_str());
+                    Look look = project.look(device);
+                    for (const Control &c : controls) {
+                        float v = static_cast<float>(look.*c.field);
+                        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
+                        if (ImGui::SliderFloat(c.label, &v, c.lo, c.hi,
+                                               "%.2f")) {
+                            // One undo step for the whole drag.
+                            if (!look_recorded) {
+                                history.checkpoint(project);
+                                look_recorded = true;
+                            }
+                            // Two decimals: what the slider shows is
+                            // what the project file says.
+                            look.*c.field = std::round(v * 100.0) / 100.0;
+                            if (look.neutral())
+                                project.looks.erase(device);
+                            else
+                                project.looks[device] = look;
+                            dirty = true;
+                        }
+                        if (ImGui::IsItemDeactivated())
+                            look_recorded = false;
+                        if (c.tip[0])
+                            ImGui::SetItemTooltip("%s", c.tip);
+                    }
+                    // Match to another camera, from moments both shot.
+                    std::vector<const char *> others;
+                    for (const std::string &o : grid.devices)
+                        if (o != device)
+                            others.push_back(o.c_str());
+                    if (!others.empty()) {
+                        int &pick = match_target[device];
+                        pick = std::clamp(pick, 0,
+                                          static_cast<int>(others.size()) - 1);
+                        ImGui::BeginDisabled(matching.valid() || busy);
+                        if (ImGui::Button("Match to")) {
+                            say("Comparing " + device + " with " +
+                                others[pick] + "...");
+                            matching = std::async(
+                                std::launch::async,
+                                [p = project, set = proxies, device,
+                                 to = std::string(others[pick])] {
+                                    Matched m{device, "", {}};
+                                    try {
+                                        m.look =
+                                            match_devices(p, set, device, to);
+                                    } catch (const std::exception &e) {
+                                        m.error = e.what();
+                                    }
+                                    return m;
+                                });
+                        }
+                        ImGui::SetItemTooltip(
+                            "Set this camera's correction so that it "
+                            "resembles the other one, measured at moments "
+                            "both were recording. A starting point.");
+                        ImGui::EndDisabled();
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+                        ImGui::Combo("##to", &pick, others.data(),
+                                     static_cast<int>(others.size()));
+                        ImGui::SameLine();
+                    }
+                    ImGui::BeginDisabled(look.neutral());
+                    if (ImGui::Button("Reset"))
+                        edit([&](Project &p) {
+                            return p.looks.erase(device) > 0;
+                        });
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                }
+            }
+            ImGui::End();
+        }
+        // The preview follows the looks: the graph is set again, at most
+        // a few times a second, and the frame shown is drawn afresh.
+        if (loaded && !busy && project.looks != shown_looks &&
+            std::chrono::steady_clock::now() - looks_shown_at >
+                std::chrono::milliseconds(150)) {
+            shown_looks = project.looks;
+            looks_shown_at = std::chrono::steady_clock::now();
+            view.set("lavfi-complex",
+                     lavfi_graph(grid, !proxies.audio.empty(),
+                                 project.looks));
+            if (paused && target < 0)
+                seek(frame);
         }
 
         if (show_help) {
@@ -1389,6 +1635,12 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         picking.wait();
     if (dialogs)
         NFD_Quit();
+    // Closed with everything saved or deliberately discarded: nothing
+    // to carry over. (Closed any other way, the autosave stays.)
+    if (!dirty && autosave_exists) {
+        std::error_code ec;
+        fs::remove(autosave_path, ec);
+    }
     return 0;
 }
 
