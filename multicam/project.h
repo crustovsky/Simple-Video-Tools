@@ -38,12 +38,19 @@ struct Source {
     int fps_num = 0, fps_den = 1;
     int width = 0, height = 0;  // as displayed, rotation applied
     std::string color_transfer;  // e.g. "bt709", "arib-std-b67" (HLG)
+    // When the device says the recording began, seconds since 1970, or
+    // 0 when the file doesn't say. Only differences between clips of
+    // one device mean anything: every device's clock is set differently.
+    double created = 0.0;
 
     // Placement: source_time = (t - offset) * rate + nudge.
     double offset = 0.0;      // global time of the source's first frame
     double rate = 1.0;        // source seconds per global second
     double confidence = 0.0;  // see audiosync::MIN_CONFIDENCE
     double nudge = 0.0;       // manual correction, seconds
+    // Placed from the device's clock relative to its other clips, the
+    // sound alone having been too little to find it (a very short clip).
+    bool by_clock = false;
 };
 
 struct Cut {

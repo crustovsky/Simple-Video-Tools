@@ -66,7 +66,60 @@ std::vector<float> record(const std::vector<float> &ref, double offset,
     return out;
 }
 
+// The same recording as heard in a hall: the direct sound followed by
+// reflections that together carry more energy than it does.
+std::vector<float> in_a_hall(const std::vector<float> &dry, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> uni(0.0f, 1.0f);
+    std::vector<float> out = dry;
+    for (int tap = 0; tap < 60; tap++) {
+        const float delay_s = 0.004f + 0.6f * uni(rng);
+        const size_t delay = static_cast<size_t>(delay_s * RATE);
+        const float gain = (uni(rng) < 0.5f ? -1.0f : 1.0f) * 0.45f *
+                           std::exp(-delay_s / 0.25f);
+        for (size_t i = delay; i < out.size(); i++)
+            out[i] += gain * dry[i - delay];
+    }
+    return out;
+}
+
 }  // namespace
+
+TEST_CASE("a match in a reverberant hall is confident, and still exact") {
+    // No single window's peak stands far out there; the windows agree.
+    const std::vector<float> ref = in_a_hall(programme(400, 21), 22);
+    const audiosync::Alignment a = audiosync::align(
+        ref, in_a_hall(record(programme(400, 21), 133.37, 150, 1.0, 23), 24));
+    CHECK(a.offset == Approx(133.37).margin(0.01));
+    CHECK(a.confidence > 10.0);
+    CHECK(a.windows > 5);
+    // Unrelated audio in the same hall still does not match.
+    CHECK(audiosync::align(ref, in_a_hall(programme(150, 25), 26)).confidence <
+          audiosync::MIN_CONFIDENCE);
+}
+
+TEST_CASE("a few seconds are found near where a clock says they are") {
+    const std::vector<float> dry = programme(1200, 27);
+    const std::vector<float> ref = in_a_hall(dry, 28);
+    const std::vector<float> clip =
+        in_a_hall(record(dry, 700.123, 5, 1.0, 29), 30);
+    // The clock is a second and a half out; the sound settles it.
+    const audiosync::Alignment a =
+        audiosync::align_near(ref, clip, 701.6, 3.0);
+    CHECK(a.offset == Approx(700.123).margin(0.01));
+    // Outside the reference altogether: nothing, not a guess.
+    CHECK(audiosync::align_near(ref, clip, 5000.0, 3.0).confidence == 0.0);
+}
+
+TEST_CASE("clocks that drift further than one search reaches are followed") {
+    // 400 ppm over 25 minutes is 0.6 s; each window searches 0.5 s.
+    const std::vector<float> ref = programme(1600, 31);
+    const audiosync::Alignment a =
+        audiosync::align(ref, record(ref, 10.0, 1500, 1.0004, 32));
+    CHECK(a.rate == Approx(1.0004).margin(5e-6));
+    CHECK(a.offset == Approx(10.0).margin(0.005));
+    CHECK(a.windows > 80);
+}
 
 TEST_CASE("a clip is found on the reference to well under a millisecond") {
     const std::vector<float> ref = programme(300, 1);
