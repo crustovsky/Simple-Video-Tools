@@ -324,8 +324,13 @@ each a camera of their own; otherwise the folder is the camera.
   cuts stay, and "Try the preview again" appears.
 - Closing the window during an export asks first; it used to cancel the
   export silently.
-- `Job`'s future is its last member so that it is destroyed, and its
-  worker waited for, before the state the worker uses.
+- Background work (preview build, export, adding recordings, creating
+  a project) runs in a `background::Job` (`core/job.h`, drawn by
+  `ui::draw_job`). Its future is its last member so that it is
+  destroyed, and its worker waited for, before the state the worker
+  uses; work that gives up after `cancel` was set ends as "cancelled"
+  however it words its own failure. The trimmer still has its own
+  hand-written jobs (#44).
 
 ## Autosave
 
