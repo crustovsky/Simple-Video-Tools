@@ -97,7 +97,27 @@ re-encode.
     `plan_segment` lets a head or tail under a quarter of a second take
     the neighbouring GOP with it. What remains: a whole segment under a
     quarter of a second, in a merged export, can start up to one audio
-    frame late (picture and sound together).
+    frame late (picture and sound together). (Written when parts
+    carried audio. They no longer do, see 14; the segment intermediates
+    of a merged export do, and alternate in the same way.)
+14. **The sound is cut once per kept segment, never per part.** Parts
+    used to carry their audio. Audio packets don't end where video
+    frames do, so each part's sound ran past its picture, and at every
+    join *inside* a segment (head, body, tail) the surplus was laid in.
+    Measured on a steady tone: a dropout of a few hundredths of a second
+    at each such join, tones up to 21 ms off and heard twice, and a
+    sound track 160 ms longer than the picture over two segments; the
+    head and tail sound was also re-encoded for nothing. Now parts are
+    video only and `mux_segment` joins a segment's parts with its sound
+    taken from the source in one stream copy (`-ss in -t length`, with
+    `-copypriorss 0`: without it the copy starts at the video keyframe
+    before the in-point, up to a GOP early, and the muxer pushes the
+    picture late by as much). Sound is never encoded. What remains is
+    at a segment's own ends, where the cut is: it starts on the first
+    packet at or after the in-point and ends with the packet crossing
+    the out-point, each under one packet (about 20 ms) from the
+    picture's edge, and tied to it by timestamps, so nothing adds up.
+    `tests/e2e.sh` holds this with two tones over a hum ("sound").
 
 Re-encode params: source codec family (libx264/libx265/...), matched
 pix_fmt + colour tags, CRF 18 VBV-capped at 1.5x the source video bitrate
@@ -113,9 +133,11 @@ still infers the container) and rename into place only after the whole
 export succeeded; cancel or failure removes them. Intermediates live in a
 hidden dir next to the output, not on a tmpfs /tmp.
 
-**Known limitation:** audio is cut at packet granularity, so each join
-carries a 1-2 frame (20-40 ms) audio overlap. mp4/mkv muxers absorb it; a
-`.ts` output keeps the non-monotonic timestamps. No drift accumulates.
+**Sound at a cut:** audio is copied, so it is cut at packet granularity:
+where two kept segments meet in a merged file the sound of the first can
+run up to a packet (about 20 ms) into the second's, or leave as much
+silence. Inside a segment it is continuous (finding 14). Sample-exact
+cuts would mean encoding the sound, which the tool does not do.
 
 ## Tests
 

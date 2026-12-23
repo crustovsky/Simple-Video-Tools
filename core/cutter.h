@@ -37,7 +37,6 @@ struct VideoInfo {
     bool vfr = false;    // variable frame rate: frame<->time mapping drifts
     bool open_gop = false;  // set by the loader via is_open_gop()
     std::optional<int64_t> bit_rate;  // video stream bitrate, bits/s
-    std::optional<int64_t> audio_bit_rate;  // first audio stream's, bits/s
     std::string container;  // ffprobe format_name, e.g. "mpegts"
     double video_start = 0.0;  // timestamp of the first video frame, seconds
     // Streams the export leaves out (it carries the first video stream
@@ -104,8 +103,8 @@ std::vector<Part> plan_segment(int in_frame, int out_frame, double fps,
                                const std::vector<double> &kfs);
 
 // ffmpeg output options that re-encode to match `info`: its codec family,
-// pixel format and colour tags, CRF 18 capped near its bitrate, and an
-// audio encoder when info.acodec is set. What makes a re-encoded part
+// pixel format and colour tags, CRF 18 capped near its bitrate. Video
+// only: sound is never encoded. What makes a re-encoded part
 // splice with a stream-copied one.
 std::vector<std::string> encode_args(const VideoInfo &info);
 
@@ -119,12 +118,13 @@ std::vector<std::string> uniform_lead_args(double fps);
 // or a stream copy whose seek is verified first (and which falls back to
 // a re-encode when no seek provably lands on its keyframe). `far` stamps
 // the part 100 s away: alternate it between neighbours when the parts
-// carry audio (finding 13). With `audio` false the part is video only.
+// are joined with others in time (finding 13). A part is video only;
+// the sound of a kept segment is copied in one piece when its parts are
+// joined.
 void render_part(const std::string &source, const Part &part,
                  const VideoInfo &info, const std::string &ts_path,
                  const std::atomic<bool> *cancel,
-                 const std::function<void(int)> &on_frame, bool far = false,
-                 bool audio = true);
+                 const std::function<void(int)> &on_frame, bool far = false);
 
 // MPEG transport and program streams (.ts/.m2ts, .mpg/.vob) have no seek
 // index: ffmpeg guesses a byte position, and both re-encoded and copied

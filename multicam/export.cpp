@@ -364,8 +364,7 @@ private:
                     .string();
             cutter::render_part(
                 s.path, part, scan.info, path, cancel_,
-                [&](int f) { report(std::min(f, part.frames), label); },
-                false, false);
+                [&](int f) { report(std::min(f, part.frames), label); });
             parts_.push_back(path);
             done_ += part.frames;
             report(0, label);
