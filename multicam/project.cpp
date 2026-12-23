@@ -119,14 +119,27 @@ int programme_frames(const Project &p) {
     return std::max(0, static_cast<int>(std::floor(end * p.fps() + 1e-6)));
 }
 
+std::pair<int, int> clip_frames(const Project &p, const Source &s) {
+    const double fps = p.fps();
+    const int end = programme_frames(p);
+    // A frame counts when its start time falls inside the clip. The
+    // margin (a thousandth of a frame) is for a clip that sits exactly
+    // on the grid, whose edge would otherwise fall either way.
+    auto edge = [&](double source_time_s) {
+        return static_cast<int>(
+            std::ceil(global_time(s, source_time_s) * fps - 1e-3));
+    };
+    const int first = std::clamp(edge(0.0), 0, end);
+    return {first, std::clamp(edge(s.duration), first, end)};
+}
+
 const Source *coverage(const Project &p, const std::string &device,
                        int frame) {
-    const double t = frame / p.fps();
     for (const Source &s : p.sources) {
         if (s.device != device || !s.has_video)
             continue;
-        const double st = source_time(s, t);
-        if (st > -1e-6 && st < s.duration - 1e-6)
+        const auto [first, last] = clip_frames(p, s);
+        if (frame >= first && frame < last)
             return &s;
     }
     return nullptr;

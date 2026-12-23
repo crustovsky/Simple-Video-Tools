@@ -305,8 +305,13 @@ private:
     // so the part is never short (a short part would pull everything
     // after it earlier).
     void render_reencoded(const Source &s, int first, int frames) {
-        const std::string start = cutter::fmt_seconds(
-            std::max(0.0, source_time(s, first / p_.fps())));
+        // Half an output frame before the moment wanted, where the clip
+        // has that much: a seek yields the first frame at or after it,
+        // and the frame wanted is the nearest, which may lie just
+        // before.
+        const double want = std::max(0.0, source_time(s, first / p_.fps()));
+        const double lead = std::min(want, 0.5 / p_.fps());
+        const std::string start = cutter::fmt_seconds(want - lead);
         std::string vf;
         // The clip's clock against the main camera's, as in the preview
         // copies: without it a long piece drifts (50 ppm is two frames in
@@ -322,8 +327,14 @@ private:
             vf += tonemap_filter(s.color_transfer);
         // The device's colour correction, as the preview showed it.
         vf += look_filter(p_.look(s.device), true);
-        vf += "fps=" + fps_text() + "," + fit_filter(width_, height_) +
-              ",tpad=stop=-1:stop_mode=clone";
+        // start_time says where output frame 0 is: at the moment
+        // wanted, that lead after the seek. Left to itself the filter
+        // starts counting at the first frame it is given, which lies
+        // anywhere within a frame of the seek, and a part could then
+        // play one frame early from start to end.
+        vf += "fps=" + fps_text() + ":start_time=" +
+              cutter::fmt_seconds(lead / s.rate) + "," +
+              fit_filter(width_, height_) + ",tpad=stop=-1:stop_mode=clone";
         std::vector<std::string> cmd = ffmpeg();
         cmd.insert(cmd.end(),
                    {"-ss", start, "-i", s.path, "-map", "0:v:0", "-vf", vf});
@@ -509,7 +520,6 @@ private:
 }  // namespace
 
 std::vector<Piece> plan_pieces(const Project &p) {
-    const double fps = p.fps();
     const int end = programme_frames(p);
     std::vector<Piece> out;
     for (size_t c = 0, next = 0; c < p.cuts.size(); c = next) {
@@ -528,9 +538,7 @@ std::vector<Piece> plan_pieces(const Project &p) {
             const Source *s = coverage(p, device, f);
             if (s) {
                 // To the end of this clip.
-                last = std::min(
-                    stop, static_cast<int>(std::ceil(
-                              global_time(*s, s->duration) * fps - 1e-6)));
+                last = std::min(stop, clip_frames(p, *s).second);
             } else {
                 // To the start of the next clip, if one begins in time.
                 for (const auto &[first, unused] : ranges)

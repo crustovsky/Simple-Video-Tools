@@ -429,6 +429,19 @@ tile the programme exactly. Then, per piece:
   as in the proxies): a piece can be half an hour long, and 50 ppm over
   that is two frames. If the clip runs out early its last frame is held, so a part is
   never short.
+  **Which source frame:** the one nearest in time to the output
+  frame's. The seek goes half an output frame early and the `fps`
+  filter is told where output frame 0 lies (`start_time`); without
+  that it starts counting at whatever frame the seek yields first, and
+  a part from a clip off the output's grid (every phone) could play one
+  frame early throughout. Found by the phone-style export test, not by
+  eye: 40 ms does not show in a side by side.
+- **Clip edges:** `clip_frames` (project.cpp) is the one answer to
+  which programme frames a clip has a picture for; `coverage`,
+  `covered_ranges`, `plan_pieces` and the preview layout all use it.
+  The preview still gives up a frame at each end of a clip (see
+  `edl_text`), so it can show black where the export has a picture,
+  never the reverse.
 - **No picture:** black.
 - **HDR into SDR:** a PQ or HLG clip in an SDR programme is tone mapped
   (`tonemap_filter`: zscale to linear BT.709, hable, highlights
