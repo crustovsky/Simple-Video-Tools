@@ -21,7 +21,8 @@ They chain: `multicam` makes the edit, `trimmer` cuts it down if needed.
 | | |
 |---|---|
 | ![Trimmer](docs/screenshots/trimmer.png)<br>**Trimmer**: a 43-minute recording, four kept segments over the waveform | ![Multicam editor](docs/screenshots/multicam.png)<br>**Multicam**: three cameras in sync, the one on air framed, the cut track below |
-| ![Multicam sync and settings](docs/screenshots/multicam-sync.png)<br>**Multicam**, sync and settings (`F2`): how well each recording matched, its clock drift, a nudge in frames | |
+| ![Multicam sync and settings](docs/screenshots/multicam-sync.png)<br>**Multicam**, sync and settings (`F2`): how well each recording matched, its clock drift, a nudge in frames, a quarter turn, and adding recordings later | ![Multicam look](docs/screenshots/multicam-look.png)<br>**Multicam**, look: a colour correction per camera, here the close camera matched to the wide one |
+| ![Multicam export](docs/screenshots/multicam-export.png)<br>**Multicam**, export: the whole programme or the range marked with `I` and `O`, and the quality | |
 
 ## Install
 
@@ -134,7 +135,12 @@ set a starting point from another camera at moments both were
 recording. The numbers live in the project file; the recordings are
 never rewritten, and the correction is applied in the preview and in
 the export. Correcting the main camera means its picture is encoded
-anew in the export instead of copied, which the panel points out.
+anew in the export instead of copied, which the panel points out when
+that makes a difference.
+
+Footage that turns up later (another phone, handed over the next day)
+goes in with "Add recordings..." in Sync & settings: it is lined up
+with the rest by its sound, and nothing you have already done moves.
 
 | Key | Does |
 |---|---|
@@ -180,8 +186,9 @@ thing as "Match to" in the editor's Look panel).
 
 `add` syncs recordings that arrive later into a project you are already
 editing (close the editor first; or use "Add recordings..." in the
-editor's Sync & settings, which does the same and reopens the project). Your cuts and adjustments stay as they
-are; files the project already has are skipped.
+editor's Sync & settings, which does the same and reopens the
+project). Your cuts and adjustments stay as they are; files the project
+already has are skipped.
 
 ## Building from source
 
@@ -215,12 +222,16 @@ pipeline had to learn the hard way.
 - Constant frame rate everywhere. Variable-rate phone footage works as a
   multicam angle (it is re-encoded), not as the trimmer's source or as
   the multicam main camera's copied footage.
-- Multicam is new in 0.3.0. Its export has been checked frame by frame
-  on generated footage; HDR phone clips are tone mapped into an SDR
-  programme, but how that looks has not been judged on real footage.
-- The multicam screenshots show a generated scene
-  (`tools/screenshots.sh`), not a real shoot, until proper ones replace
-  them.
+- Multicam is new in 0.3.0. Its export is checked frame by frame on
+  generated footage (25, 29.97 and 30 fps, rotated, variable rate,
+  open GOP), and has been through a real shoot: two cameras and two
+  phones over 35 minutes, HDR phone clips tone mapped into an SDR
+  programme, every cut on the right frame and the sound on the
+  millisecond.
+- A project's main camera and sound are chosen when it is made and
+  cannot be changed afterwards.
+- The multicam screenshots show a staged shoot (`tools/screenshots.sh`):
+  three stretches of one recording standing in for three cameras.
 
 ## License
 
