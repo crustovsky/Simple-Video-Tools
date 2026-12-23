@@ -69,7 +69,11 @@ ignore Alt/Super chords and are inert during a live timeline gesture.
 - `trimmer VIDEO --smoke [OUT.ppm]` runs about 180 frames unpaused and
   prints what mpv reported; with OUT.ppm it also writes the last frame
   drawn, which is how to see that the picture and layout survived a
-  change to `ui/`.
+  change to `ui/`. With `TRIMMER_SMOKE_EXPORT=FILE` in the environment
+  it then exports what is loaded (the sidecar's segments, if there is
+  one), merged, to FILE, prints how that ended and exits 1 if it
+  failed: the one way to drive load, waveform and export through the
+  window without a person.
 
 ## Tests
 
