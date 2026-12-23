@@ -36,16 +36,6 @@ std::optional<std::string> video_encoder(const std::string &codec) {
     return std::nullopt;
 }
 
-std::string audio_encoder(const std::string &codec) {
-    if (codec == "aac") return "aac";
-    if (codec == "mp3") return "libmp3lame";
-    if (codec == "opus") return "libopus";
-    if (codec == "vorbis") return "libvorbis";
-    if (codec == "ac3") return "ac3";
-    if (codec == "flac") return "flac";
-    return codec;
-}
-
 // Codecs the MPEG-TS intermediate container can carry. The splice routes
 // every part through .ts because TS preserves timestamp continuity across
 // the copy/re-encode joins (the concat demuxer produces duplicate DTS
@@ -166,16 +156,6 @@ std::vector<std::string> encode_args(const VideoInfo &info) {
         args.insert(args.end(), {"-colorspace", *info.color_space});
     if (info.color_range)
         args.insert(args.end(), {"-color_range", *info.color_range});
-    if (info.acodec) {
-        args.insert(args.end(), {"-c:a", audio_encoder(*info.acodec)});
-        // At the source's bitrate, not the encoder's default (128k for
-        // AAC whatever came in); 192k when the source doesn't say.
-        const int64_t rate =
-            info.audio_bit_rate
-                ? std::clamp<int64_t>(*info.audio_bit_rate, 64000, 640000)
-                : 192000;
-        args.insert(args.end(), {"-b:a", std::to_string(rate)});
-    }
     return args;
 }
 
@@ -277,8 +257,7 @@ std::vector<std::string> uniform_lead_args(double fps) {
 void render_part(const std::string &source, const Part &planned,
                  const VideoInfo &info, const std::string &ts_path,
                  const std::atomic<bool> *cancel,
-                 const std::function<void(int)> &on_frame, bool far,
-                 bool audio) {
+                 const std::function<void(int)> &on_frame, bool far) {
     Part part = planned;
     if (!part.reencode) {
         if (std::optional<double> seek =
@@ -309,15 +288,11 @@ void render_part(const std::string &source, const Part &planned,
     } else {
         cmd.insert(cmd.end(), {"-c", "copy"});
     }
-    // The first video stream plus all audio. MPEG-TS intermediates can't
-    // take text subtitles, data tracks or cover art, and a re-encoded
-    // part has no encoder for them ("Encoder not found"); probe() reports
+    // The first video stream and nothing else: the sound is added per
+    // segment, in one copy (mux_segment). MPEG-TS intermediates can't
+    // take text subtitles, data tracks or cover art; probe() reports
     // what gets left out so the UI can say so at load.
-    cmd.insert(cmd.end(), {"-map", "0:v:0"});
-    if (audio)
-        cmd.insert(cmd.end(), {"-map", "0:a?"});
-    else
-        cmd.push_back("-an");
+    cmd.insert(cmd.end(), {"-map", "0:v:0", "-an"});
     std::vector<std::string> lead = uniform_lead_args(info.fps);
     cmd.insert(cmd.end(), lead.begin(), lead.end());
     // Every other part is stamped 100 s away from its neighbours. The
@@ -338,24 +313,84 @@ namespace {
 // MPEG-TS can't carry display rotation, so re-apply the source's rotation
 // as output metadata here (-display_rotation is an input option in
 // ffmpeg).
-void concat_ts(const std::vector<std::string> &ts_parts,
-               const std::string &out_path, std::optional<int> rotation,
-               const std::atomic<bool> *cancel) {
+std::string concat_spec(const std::vector<std::string> &ts_parts) {
     std::string spec = "concat:";
     for (size_t i = 0; i < ts_parts.size(); i++) {
         if (i)
             spec += '|';
         spec += ts_parts[i];
     }
+    return spec;
+}
+
+void concat_ts(const std::vector<std::string> &ts_parts,
+               const std::string &out_path, std::optional<int> rotation,
+               const std::atomic<bool> *cancel) {
     std::vector<std::string> cmd = {paths::binary_path("ffmpeg"), "-v",
                                     "error", "-y"};
     if (rotation && *rotation != 0)
         cmd.insert(cmd.end(),
                    {"-display_rotation:v:0", std::to_string(*rotation)});
-    cmd.insert(cmd.end(), {"-i", spec, "-c", "copy", out_path});
+    cmd.insert(cmd.end(),
+               {"-i", concat_spec(ts_parts), "-c", "copy", out_path});
     // Through run_ffmpeg (not run_checked) so Cancel still terminates the
     // mux step; on huge files even a stream copy takes a while.
     run_ffmpeg(std::move(cmd), cancel, nullptr);
+}
+
+// One kept segment: its video parts joined, and beside them its sound,
+// taken from the source in a single copy for the whole segment.
+//
+// The sound used to be cut with each video part. Audio packets don't end
+// where video frames do, so each part's sound ran a packet or so past its
+// picture, and at every join inside a segment (re-encoded head, copied
+// body, re-encoded tail) the surplus was laid in: a dropout of a few
+// hundredths of a second each time, a sound track that outgrew the
+// picture, and head and tail sound re-encoded for nothing. Cut once, it
+// is continuous across the segment and never encoded at all. What is
+// left is at the segment's own ends, where the cut is anyway: the sound
+// begins on the first packet at or after the in-point and ends with the
+// packet that crosses the out-point, each under one packet (about 20 ms)
+// from the picture's edge. Timestamps tie it to the picture, so nothing
+// adds up over many segments.
+//
+// `far` as in render_part, for the join of whole segments; `ts` writes
+// an MPEG-TS intermediate, otherwise `out_path` is the final file.
+void mux_segment(const std::string &source,
+                 const std::vector<std::string> &video_parts, double start,
+                 int frames, const VideoInfo &info,
+                 const std::string &out_path, bool ts, bool far,
+                 const std::atomic<bool> *cancel) {
+    std::vector<std::string> cmd = {paths::binary_path("ffmpeg"), "-v",
+                                    "error", "-y"};
+    if (!ts && info.rotation && *info.rotation != 0)
+        cmd.insert(cmd.end(), {"-display_rotation:v:0",
+                               std::to_string(*info.rotation)});
+    cmd.insert(cmd.end(), {"-i", concat_spec(video_parts)});
+    if (info.acodec)
+        cmd.insert(cmd.end(),
+                   {"-ss", fmt_seconds(start), "-t",
+                    fmt_seconds(frames / info.fps), "-i", source});
+    cmd.insert(cmd.end(), {"-map", "0:v:0"});
+    if (info.acodec)
+        cmd.insert(cmd.end(), {"-map", "1:a?"});
+    // -copypriorss 0: the seek lands on the video keyframe before the
+    // in-point, and a copy would otherwise start the sound there, up to
+    // a whole GOP early, pushing the picture late by as much.
+    cmd.insert(cmd.end(), {"-c", "copy", "-copypriorss", "0"});
+    if (far)
+        cmd.insert(cmd.end(), {"-output_ts_offset", "100"});
+    if (ts)
+        cmd.insert(cmd.end(), {"-f", "mpegts"});
+    cmd.push_back(out_path);
+    run_ffmpeg(std::move(cmd), cancel, nullptr);
+}
+
+int frames_in(const std::vector<Part> &plan) {
+    int n = 0;
+    for (const Part &p : plan)
+        n += p.frames;
+    return n;
 }
 
 std::vector<std::vector<Part>> make_plans(const std::vector<Segment> &segments,
@@ -432,7 +467,7 @@ std::vector<std::string> render_parts(
                 progress(done + std::min(f, cap), total, label);
         };
         render_part(source, part, info, path, cancel, on_frame,
-                    serial++ % 2 == 1, true);
+                    serial++ % 2 == 1);
         done += part.frames;
         if (progress)
             progress(done, total, label);
@@ -503,9 +538,6 @@ VideoInfo probe(const std::string &source,
         data.value("format", json::object()).value("format_name", "");
     if (astream) {
         info.acodec = astream->value("codec_name", "");
-        const std::string abr = astream->value("bit_rate", "");
-        if (!abr.empty() && abr != "N/A")
-            info.audio_bit_rate = std::stoll(abr);
     }
 
     // The whole tool maps frames <-> time via a constant fps. If the
@@ -747,7 +779,9 @@ std::vector<std::string> export_separate(
                 progress(done, total,
                          "Writing segment " + std::to_string(i + 1));
             part_paths.push_back(part_path_for(out_paths[i]));
-            concat_ts(ts_parts, part_paths.back(), info.rotation, cancel);
+            mux_segment(source, ts_parts, plans[i].front().start,
+                        frames_in(plans[i]), info, part_paths.back(), false,
+                        false, cancel);
         }
         for (; renamed < part_paths.size(); renamed++)
             fs::rename(part_paths[renamed], out_paths[renamed]);
@@ -777,15 +811,33 @@ std::string export_merged(const std::string &source,
     int done = 0;
 
     TempDir tmp{fs::absolute(out_path).parent_path()};
-    std::vector<std::string> all_parts;
-    size_t serial = 0;
+    // Each segment becomes one intermediate with its picture and its
+    // sound; a lone segment is written straight to the output.
+    std::vector<std::string> seg_ts;
+    std::vector<std::string> only_parts;
     for (size_t i = 0; i < plans.size(); i++) {
         std::string label = "Segment " + std::to_string(i + 1) + " of " +
                             std::to_string(segments.size());
+        size_t serial = 0;
         std::vector<std::string> ts_parts = render_parts(
             source, plans[i], info, tmp.path, "seg" + std::to_string(i),
             label, done, total, serial, progress, cancel);
-        all_parts.insert(all_parts.end(), ts_parts.begin(), ts_parts.end());
+        if (plans.size() == 1) {
+            only_parts = std::move(ts_parts);
+            break;
+        }
+        check_cancel(cancel);
+        seg_ts.push_back(
+            (tmp.path / ("seg" + std::to_string(i) + ".ts")).string());
+        mux_segment(source, ts_parts, plans[i].front().start,
+                    frames_in(plans[i]), info, seg_ts.back(), true,
+                    i % 2 == 1, cancel);
+        // The parts are in the segment now; long exports would otherwise
+        // hold everything twice until the end.
+        for (const std::string &p : ts_parts) {
+            std::error_code ec;
+            fs::remove(p, ec);
+        }
     }
     check_cancel(cancel);
     if (progress)
@@ -794,7 +846,12 @@ std::string export_merged(const std::string &source,
     // half-written file under the final name.
     std::string part = part_path_for(out_path);
     try {
-        concat_ts(all_parts, part, info.rotation, cancel);
+        if (plans.size() == 1)
+            mux_segment(source, only_parts, plans[0].front().start,
+                        frames_in(plans[0]), info, part, false, false,
+                        cancel);
+        else
+            concat_ts(seg_ts, part, info.rotation, cancel);
         fs::rename(part, out_path);
     } catch (...) {
         std::error_code ec;

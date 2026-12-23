@@ -158,6 +158,69 @@ for src in h264.mp4 h264_nob.mp4 hevc.mp4; do
     echo "$info" | sed 's/^/  /'
 done
 
+# The sound: in step with the picture, as long as the picture, and not
+# disturbed where a segment's parts meet. The clip is silent but for two
+# half-second tones, one inside each segment, which say where the sound
+# sits; a steady hum under them would show any dropout as a silence.
+# sound OUTPUT ONSET... (seconds at which a tone must begin)
+sound() {
+    out=$1
+    shift
+    log=$("$FFMPEG" -v info -i "$out" -map 0:a:0 \
+        -af "highpass=f=600,silencedetect=noise=-30dB:d=0.05" \
+        -f null - 2>&1)
+    got=$(echo "$log" | sed -n 's/.*silence_end: \([0-9.]*\).*/\1/p' | tr '\n' ' ')
+    hum=$("$FFMPEG" -v info -i "$out" -map 0:a:0 \
+        -af "lowpass=f=300,silencedetect=noise=-40dB:d=0.004" \
+        -f null - 2>&1 | grep -c silence_start)
+    # Lengths from what is in the file (Matroska keeps none per stream):
+    # video frames at 30 a second, audio packets of 1024 samples at 48 kHz.
+    lens=$("$FFPROBE" -v error -count_packets -show_entries \
+        stream=codec_type,nb_read_packets -of csv=p=0 "$out" |
+        awk -F, '$1 == "video" { v = $2 / 30 } $1 == "audio" { a = $2 * 1024 / 48000 }
+                 END { printf "%.4f %.4f", v, a }')
+    warn=$("$FFMPEG" -v warning -i "$out" -f null - 2>&1 |
+        grep -i -m1 'monoton\|invalid\|error\|missing')
+    verdict=$(echo "$got|$*|$lens|$hum" | awk -F'|' '
+        function abs(x) { return x < 0 ? -x : x }
+        {
+            n = split($1, g, " "); m = split($2, w, " ")
+            split($3, d, " ")
+            # The end of the file ends a silence too: not a tone.
+            if (n == m + 1 && abs(g[n] - d[2]) < 0.05) n = m
+            if (n != m) { print "FAIL: tones at [" $1 "], wanted [" $2 "]"; exit }
+            for (i = 1; i <= n; i++)
+                if (abs(g[i] - w[i]) > 0.012) {
+                    print "FAIL: tone at " g[i] " s, wanted " w[i]; exit
+                }
+            if (abs(d[1] - d[2]) > 0.045) {
+                print "FAIL: picture " d[1] " s, sound " d[2] " s"; exit
+            }
+            # One gap is allowed for each cut between segments (m - 1).
+            if ($4 + 0 > m - 1) { print "FAIL: " $4 " dropouts in the sound"; exit }
+            print "ok"
+        }')
+    [ -z "$warn" ] || verdict="FAIL: $warn"
+    echo "  $out: tones at [$got] picture/sound [$lens]: $verdict"
+    [ "$verdict" = ok ] || fails=$((fails + 1))
+}
+TONES="0.2*sin(2*PI*100*t)+0.4*sin(2*PI*2000*t)*(between(t,2,2.5)+between(t,8,8.5))"
+"$FFMPEG" -v error -y -f lavfi -i "testsrc2=size=320x180:rate=30" \
+    -f lavfi -i "aevalsrc='$TONES':s=48000" -frames:v $FRAMES -shortest \
+    $X264 -c:a aac -b:a 160k tones.mp4 ||
+    { echo "FAIL: could not generate tones.mp4"; exit 1; }
+"$FFMPEG" -v error -y -i tones.mp4 -c copy tones_mkv.mkv
+# Segment 1 is frames 40 to 110 (1.3333 s to 3.6667 s), segment 2 frames
+# 200 to 330 (from 6.6667 s): the tones at 2 s and 8 s land here.
+for src in tones.mp4 tones_mkv.mkv; do
+    echo "== sound ($src)"
+    "$BIN" $src out_tones $SEG1 $SEG2 >/dev/null ||
+        { echo "  FAIL: export of $src"; fails=$((fails + 1)); }
+    sound "out_tones/merged.${src##*.}" 0.6667 3.6667
+    sound "out_tones/${src%.*}_001.${src##*.}" 0.6667
+    sound "out_tones/${src%.*}_002.${src##*.}" 1.3333
+done
+
 case $("$BIN" h264_subs.mkv out_subs_info $SEG1) in
 *"dropped=[1 subtitle]"*) ;;
 *)
