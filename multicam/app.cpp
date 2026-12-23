@@ -537,7 +537,10 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             else
                 say(error, true);
         }
-        if (picking_add.valid() &&
+        // (Not before a live pass has been written into the cuts, or
+        // while a colour match is still to land: the job works on the
+        // project as it is at this moment.)
+        if (picking_add.valid() && pass.empty() && !matching.valid() &&
             picking_add.wait_for(std::chrono::seconds(0)) ==
                 std::future_status::ready) {
             std::vector<std::pair<std::string, std::string>> inputs;
@@ -1532,9 +1535,16 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     }
                     ImGui::EndTable();
                 }
-                if (ImGui::Button("Add recordings..."))
+                // One dialog and one job at a time; and stopped first,
+                // so that a live pass is written before the project is
+                // handed to the job.
+                ImGui::BeginDisabled(working || busy);
+                if (ImGui::Button("Add recordings...")) {
+                    pause();
                     picking_add = std::async(std::launch::async,
                                              pick_recordings, dir, dialogs);
+                }
+                ImGui::EndDisabled();
                 ImGui::SetItemTooltip(
                     "Footage that arrived later: it is lined up with the "
                     "rest by its sound. Nothing already here moves. A "
@@ -1720,7 +1730,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             ui::draw_job("Preparing the preview", build);
         else if (exporting.running() && !ask_close)
             ui::draw_job("Exporting", exporting);
-        else if (adding.running())
+        else if (adding.running() && !ask_close)
             ui::draw_job("Adding recordings", adding);
         // One question at a time: first the export, then the cuts.
         if (ask_close && exporting.running()) {

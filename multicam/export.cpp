@@ -305,12 +305,14 @@ private:
     // so the part is never short (a short part would pull everything
     // after it earlier).
     void render_reencoded(const Source &s, int first, int frames) {
-        // Half an output frame before the moment wanted, where the clip
-        // has that much: a seek yields the first frame at or after it,
-        // and the frame wanted is the nearest, which may lie just
-        // before.
+        // A little before the moment wanted, where the clip has that
+        // much: a seek yields the first frame at or after it, and the
+        // frame wanted is the one a continuous render would show there,
+        // which lies up to one of the clip's own frames earlier (more
+        // than an output frame, for a 25 fps clip in a 50 fps
+        // programme). A fifth of a second covers any rate down to 5.
         const double want = std::max(0.0, source_time(s, first / p_.fps()));
-        const double lead = std::min(want, 0.5 / p_.fps());
+        const double lead = std::min(want, 0.2);
         const std::string start = cutter::fmt_seconds(want - lead);
         std::string vf;
         // The clip's clock against the main camera's, as in the preview

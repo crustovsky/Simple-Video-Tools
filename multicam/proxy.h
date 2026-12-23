@@ -39,6 +39,8 @@ struct ProxySet {
     std::string dir;                  // <project dir>/proxies
     std::vector<std::string> video;   // parallel to Project::sources; ""
                                       // for sources without video
+    std::vector<std::string> legacy;  // likewise: the name a copy made
+                                      // by an earlier version would have
     std::string audio;                // "" without a master audio
     std::string black;
     std::string edl;

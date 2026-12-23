@@ -230,3 +230,79 @@ TEST_CASE("the grid shows every angle on the right frame") {
     }
     CHECK(wrong == 0);
 }
+
+TEST_CASE("every preview copy says the same about its colour") {
+    // mpv never finishes a seek to the last frame before a tile changes
+    // from a file with one set of colour tags to a file with another,
+    // which pinned the playhead one frame before a clip tagged BT.709.
+    std::string ffmpeg, ffprobe;
+    try {
+        ffmpeg = paths::binary_path("ffmpeg");
+        ffprobe = paths::binary_path("ffprobe");
+    } catch (const std::exception &) {
+        SKIP_UNLESS_REQUIRED("ffmpeg/ffprobe not found");
+    }
+    const support::TmpDir tmp("multicam-proxy-tags-test");
+    const fs::path &dir = tmp.path;
+    auto clip = [&](const std::string &name,
+                    const std::vector<std::string> &tags) {
+        std::vector<std::string> cmd = {
+            ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+            "testsrc2=s=320x180:r=25:d=2", "-f", "lavfi", "-i",
+            "sine=f=440:d=2", "-c:v", "libx264", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p", "-c:a", "aac"};
+        cmd.insert(cmd.end(), tags.begin(), tags.end());
+        cmd.push_back((dir / name).string());
+        const subprocess::RunResult r = subprocess::run(cmd);
+        if (r.status != 0)
+            SKIP_UNLESS_REQUIRED("could not make a test clip: " + r.err);
+    };
+    clip("a.mp4", {"-colorspace", "bt709", "-color_primaries", "bt709",
+                   "-color_trc", "iec61966-2-4"});
+    clip("b.mp4", {});
+    Project p = multicam::import_sources({
+        {"A", (dir / "a.mp4").string()},
+        {"B", (dir / "b.mp4").string()},
+    });
+    p.main_device = "A";
+    p.sources[1].offset = 1.0;
+    const multicam::Grid g = multicam::grid_for(p);
+    const multicam::ProxySet set =
+        multicam::proxy_paths(p, g, dir.string());
+    multicam::build_proxies(p, g, set);
+    auto tags = [&](const std::string &file) {
+        const subprocess::RunResult r = subprocess::run(
+            {ffprobe, "-v", "error", "-select_streams", "v",
+             "-show_entries",
+             "stream=color_range,color_space,color_transfer,color_primaries",
+             "-of", "csv=p=0", file});
+        REQUIRE(r.status == 0);
+        return r.out.substr(0, r.out.find('\n'));
+    };
+    CHECK(tags(set.black) == "tv,bt709,bt709,bt709");
+    CHECK(tags(set.video[0]) == tags(set.black));
+    CHECK(tags(set.video[1]) == tags(set.black));
+
+    // A copy from before this rule is given the tags, not encoded anew:
+    // the same pictures under the new name, and the old file gone.
+    REQUIRE(set.legacy[0] != set.video[0]);
+    const subprocess::RunResult old = subprocess::run(
+        {ffmpeg, "-v", "error", "-y", "-i", set.video[0], "-c", "copy",
+         "-bsf:v",
+         "h264_metadata=colour_primaries=2:transfer_characteristics=2:"
+         "matrix_coefficients=2",
+         "-colorspace", "unknown", "-color_primaries", "unknown",
+         "-color_trc", "unknown", "-f", "matroska", set.legacy[0]});
+    REQUIRE(old.status == 0);
+    auto md5 = [&](const std::string &file) {
+        return subprocess::run({ffmpeg, "-v", "error", "-i", file, "-f",
+                                "md5", "-"})
+            .out;
+    };
+    const std::string before = md5(set.video[0]);
+    fs::remove(set.video[0]);
+    multicam::build_proxies(p, g, set);
+    CHECK(!fs::exists(set.legacy[0]));
+    CHECK(tags(set.video[0]) == "tv,bt709,bt709,bt709");
+    CHECK(md5(set.video[0]) == before);
+}
