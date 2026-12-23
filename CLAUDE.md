@@ -64,6 +64,9 @@ every test green when it does.
   until a profiler says so.
 - Long work (load scans, sync, export) runs on a worker thread behind a
   cancellable progress modal, and cancel kills the ffmpeg child in flight.
+  Every such worker, in both tools, is a `background::Job` (`core/job.h`);
+  what it makes goes into a variable declared just before the job, read
+  only once the job has finished. Don't write a bare `std::async`.
 - All external binaries resolve through `paths::binary_path`.
 - Positions the user edits are frame numbers, never float timestamps.
 - Project files are plain JSON next to the media, with a `version` field,

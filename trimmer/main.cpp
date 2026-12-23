@@ -2,7 +2,9 @@
 //
 // Usage: trimmer [VIDEO] [--smoke [OUT.ppm]]
 //   With no VIDEO an open dialog appears; Ctrl+O opens another file.
-//   --smoke: run ~180 frames unpaused, print what mpv reported, exit 0;
+//   --smoke: run ~180 frames unpaused, print what mpv reported, exit 0
+//            (with TRIMMER_SMOKE_EXPORT=FILE in the environment, then
+//            export what is loaded, merged, to FILE; exit 1 if that fails);
 //   with OUT.ppm the last frame drawn is written there as well.
 
 #include <algorithm>
@@ -16,8 +18,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <future>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -33,6 +33,7 @@
 #include <nfd.h>
 
 #include "cutter.h"
+#include "job.h"
 #include "model.h"
 #include "mpv_view.h"
 #include "timeline.h"
@@ -117,10 +118,13 @@ int run(int argc, char **argv) {
     cutter::VideoInfo vinfo;
     std::vector<double> kfs;
     std::optional<waveform::Peaks> peaks;
-    std::atomic<bool> peaks_cancel{false};
-    std::future<std::optional<waveform::Peaks>> peaks_future;
-    std::atomic<bool> load_cancel{false};
-    std::future<LoadResult> load_future;
+    // Background work, one background::Job each. What a job makes
+    // lands in the variable declared just before it: written by the
+    // worker, read here only once the job has finished.
+    std::optional<waveform::Peaks> peaks_made;
+    background::Job peaks_job;
+    LoadResult load_result;
+    background::Job loading;
     std::string loading_path;
     std::string loading_name;  // its filename, for the modal and the title
     std::string last_open_dir;  // open dialog reopens where the last
@@ -246,13 +250,9 @@ int run(int argc, char **argv) {
     };
 
     // --- export: dialog on the UI thread, render on a worker ------------
-    // Progress lands in atomics (label under a mutex); the modal below
-    // polls them and the future. One export at a time.
-    std::atomic<bool> export_cancel{false};
-    std::atomic<int> export_done{0}, export_total{0};
-    std::mutex export_label_mu;
-    std::string export_label;
-    std::future<std::string> export_future;
+    // The modal below polls the job. One export at a time.
+    std::string export_note;  // what a finished export has to say
+    background::Job exporting;
     // An export awaiting the overwrite confirmation: the folder of a
     // separate export or the file of a merged one, plus the names at risk.
     std::string pending_export_target;
@@ -271,58 +271,54 @@ int run(int argc, char **argv) {
         nfdresult_t res = NFD_CANCEL;
         std::string path;  // chosen path, or the error text on NFD_ERROR
     };
-    std::future<DialogOutcome> dialog_future;
+    DialogOutcome dialog_outcome;
+    background::Job dialog;
     std::string pending_open_path;  // chosen file awaiting dirty-discard OK
 
     auto start_export = [&](bool merged, std::string target) {
-        export_cancel = false;
-        export_done = 0;
-        export_total = 0;
-        {
-            std::lock_guard<std::mutex> lk(export_label_mu);
-            export_label = "Preparing...";
-        }
-        cutter::Progress progress = [&](int done, int total,
-                                        const std::string &label) {
-            export_done = done;
-            export_total = total;
-            std::lock_guard<std::mutex> lk(export_label_mu);
-            export_label = label;
-        };
-        // Everything crossing the thread boundary is copied except the
-        // cancel flag and (inside `progress`) the progress atomics/label,
-        // which the explicit wait before teardown keeps alive.
-        export_future = std::async(
-            std::launch::async,
-            [merged, target = std::move(target), progress,
-             source = model->source, segs = model->segments, vinfo, kfs,
-             &export_cancel]() -> std::string {
-                try {
-                    if (merged) {
-                        std::string out = cutter::export_merged(
-                            source, segs, vinfo, kfs, target, progress,
-                            &export_cancel);
-                        return "Exported " +
-                               std::filesystem::path(out).filename().string();
-                    }
-                    std::vector<std::string> outs = cutter::export_separate(
-                        source, segs, vinfo, kfs, target, progress,
-                        &export_cancel);
-                    return "Exported " + std::to_string(outs.size()) +
-                           " segment file(s).";
-                } catch (const cutter::ExportCancelled &) {
-                    return std::string("Export cancelled.");
-                } catch (const std::exception &e) {
-                    return "Export failed: " + std::string(e.what());
+        // Everything crossing the thread boundary is copied, except the
+        // note, which is declared before the job and so outlives it.
+        exporting.start(
+            [merged, target = std::move(target), source = model->source,
+             segs = model->segments, vinfo, kfs,
+             &export_note](const background::Job::Report &progress,
+                           const std::atomic<bool> *cancel) {
+                progress(0, 0, "Preparing...");
+                if (merged) {
+                    const std::string out = cutter::export_merged(
+                        source, segs, vinfo, kfs, target, progress, cancel);
+                    export_note =
+                        "Exported " +
+                        std::filesystem::path(out).filename().string();
+                } else {
+                    const std::vector<std::string> outs =
+                        cutter::export_separate(source, segs, vinfo, kfs,
+                                                target, progress, cancel);
+                    export_note = "Exported " +
+                                  std::to_string(outs.size()) +
+                                  " segment file(s).";
                 }
-            });
+            },
+            "Export cancelled.");
+    };
+    // How an export ended, for the status line; true if it failed.
+    auto finish_export = [&] {
+        const bool cancelled = exporting.cancel;
+        const std::string error = exporting.take();
+        const std::string said =
+            error.empty() ? export_note
+                          : cancelled ? error : "Export failed: " + error;
+        set_status(said, !error.empty() && !cancelled);
+        if (smoke)
+            std::printf("smoke: export: %s\n", said.c_str());
+        return !error.empty();
     };
 
     // Runs only the blocking NFD call on the worker; everything that reads
     // or writes app state stays on the main thread (computed before the
     // launch, or applied in finish_dialog when the result lands).
     auto launch_dialog = [&](Dialog kind) {
-        if (kind == Dialog::None || dialog_future.valid())
+        if (kind == Dialog::None || dialog.pending())
             return;  // one dialog at a time
         if (!nfd_ok) {
             set_status("File dialogs unavailable (NFD failed to initialize).",
@@ -330,9 +326,9 @@ int run(int argc, char **argv) {
             return;
         }
         if (kind == Dialog::Open) {
-            if (load_future.valid() || export_future.valid())
+            if (loading.pending() || exporting.pending())
                 return;
-        } else if (!model || export_future.valid()) {
+        } else if (!model || exporting.pending()) {
             return;  // nothing to export / one export at a time
         }
         std::string src_dir, suggested;
@@ -345,8 +341,9 @@ int run(int argc, char **argv) {
         } else {
             src_dir = last_open_dir;  // reopen where the last load was
         }
-        dialog_future = std::async(
-            std::launch::async, [kind, src_dir, suggested] {
+        dialog.start(
+            [kind, src_dir, suggested, &dialog_outcome](
+                const background::Job::Report &, const std::atomic<bool> *) {
                 // A bare relative source has an empty parent; NFD only
                 // skips the location hint on null, an empty string goes
                 // over dbus as-is.
@@ -383,8 +380,9 @@ int run(int argc, char **argv) {
                 } else if (o.res == NFD_ERROR) {
                     o.path = NFD_GetError();
                 }
-                return o;
-            });
+                dialog_outcome = std::move(o);
+            },
+            "");
     };
 
     // --- load: scan on a worker, swap the state in on success -----------
@@ -394,11 +392,13 @@ int run(int argc, char **argv) {
         loading_path = std::move(p);
         loading_name =
             std::filesystem::path(loading_path).filename().string();
-        load_cancel = false;
-        load_future = std::async(std::launch::async,
-                                 [src = loading_path, &load_cancel] {
-                                     return scan_source(src, &load_cancel);
-                                 });
+        loading.start(
+            [src = loading_path, &load_result](
+                const background::Job::Report &,
+                const std::atomic<bool> *cancel) {
+                load_result = scan_source(src, cancel);
+            },
+            "");
     };
 
     auto finish_load = [&](LoadResult res) {
@@ -456,23 +456,25 @@ int run(int argc, char **argv) {
         // Only now retire the previous source's waveform and start the new
         // extraction (the wait is short: that extraction has usually long
         // finished, and the cancel SIGTERMs it otherwise).
-        peaks_cancel = true;
-        if (peaks_future.valid())
-            peaks_future.wait();
-        peaks_cancel = false;
+        peaks_job.cancel = true;
+        if (peaks_job.pending())
+            peaks_job.take();
         peaks.reset();
-        peaks_future = std::async(
-            std::launch::async,
-            [src = model->source,
-             &peaks_cancel]() -> std::optional<waveform::Peaks> {
+        peaks_made.reset();
+        peaks_job.start(
+            [src = model->source, &peaks_made](
+                const background::Job::Report &,
+                const std::atomic<bool> *cancel) {
+                // A recording without a waveform is still a recording:
+                // say why on stderr and carry on.
                 try {
-                    return waveform::get(src, &peaks_cancel);
+                    peaks_made = waveform::get(src, cancel);
                 } catch (const std::exception &e) {
                     std::fprintf(stderr, "trimmer: waveform: %s\n",
                                  e.what());
-                    return std::nullopt;
                 }
-            });
+            },
+            "");
     };
 
     auto finish_dialog = [&](DialogOutcome o) {
@@ -590,6 +592,7 @@ int run(int argc, char **argv) {
         die("usage: trimmer VIDEO [--smoke] (no file dialog available)");
 
     bool mpv_quit = false;  // mpv shut down by itself: no prompts
+    bool smoke_exported = false, smoke_failed = false;
     while (!window.should_close()) {
         window.begin_frame();
         // Closing with unsaved edits asks first.
@@ -599,8 +602,8 @@ int run(int argc, char **argv) {
             model->dirty) {
             glfwSetWindowShouldClose(win, GLFW_FALSE);
             pending_close = true;
-            export_cancel = true;
-            load_cancel = true;
+            exporting.cancel = true;
+            loading.cancel = true;
             pending_open_path.clear();
             pending_export_target.clear();
             pending_overwrites.clear();
@@ -609,10 +612,10 @@ int run(int argc, char **argv) {
             mpv_quit = true;
             window.set_should_close(true);
         }
-        if (peaks_future.valid() &&
-            peaks_future.wait_for(std::chrono::seconds(0)) ==
-                std::future_status::ready)
-            peaks = peaks_future.get();
+        if (peaks_job.finished()) {
+            peaks_job.take();
+            peaks = std::move(peaks_made);
+        }
 
         const int dirty_now = model && model->dirty;
         if (title_dirty != dirty_now) {
@@ -659,11 +662,11 @@ int run(int argc, char **argv) {
 
         // Modals block mouse input on the rest of the window by themselves,
         // but our key handling reads ImGui IO directly, so gate it too.
-        const bool modal_up = export_future.valid() ||
+        const bool modal_up = exporting.pending() ||
                               !pending_export_target.empty() ||
-                              load_future.valid() ||
+                              loading.pending() ||
                               !pending_open_path.empty() ||
-                              pending_close || dialog_future.valid();
+                              pending_close || dialog.pending();
         // Ctrl+O works with or without a loaded file.
         if (!io.WantTextInput && !modal_up && io.KeyCtrl &&
             ImGui::IsKeyPressed(ImGuiKey_O, false))
@@ -879,7 +882,7 @@ int run(int argc, char **argv) {
         if (model)
             timeline.draw(*model, mpv, kfs, peaks ? &*peaks : nullptr,
                           time_pos);
-        else if (!load_future.valid())
+        else if (!loading.pending())
             ImGui::TextDisabled("%s", NO_FILE_HINT);
 
         // Shortcut reference: a floating window, not a modal, so it can
@@ -941,34 +944,30 @@ int run(int argc, char **argv) {
         // Native dialog in flight: the portal dialog is its own window, so
         // keep rendering (and answering compositor pings) behind a modal
         // that blocks our UI, and apply the choice when the worker lands.
-        if (dialog_future.valid()) {
+        if (dialog.pending()) {
             if (!ImGui::IsPopupOpen("File dialog"))
                 ImGui::OpenPopup("File dialog");
             if (ImGui::BeginPopupModal("File dialog", nullptr,
                                        ImGuiWindowFlags_AlwaysAutoResize)) {
                 ImGui::TextUnformatted(
                     "Waiting for the system file dialog...");
-                if (dialog_future.wait_for(std::chrono::seconds(0)) ==
-                    std::future_status::ready) {
-                    finish_dialog(dialog_future.get());
+                if (dialog.finished()) {
+                    dialog.take();
+                    finish_dialog(std::move(dialog_outcome));
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();
             }
         }
 
-        // Export progress modal; polls the worker's future and progress.
-        if (export_future.valid()) {
+        // Export progress modal; polls the job.
+        if (exporting.pending()) {
             if (!ImGui::IsPopupOpen("Exporting"))
                 ImGui::OpenPopup("Exporting");
             if (ImGui::BeginPopupModal("Exporting", nullptr,
                                        ImGuiWindowFlags_AlwaysAutoResize)) {
-                std::string label;
-                {
-                    std::lock_guard<std::mutex> lk(export_label_mu);
-                    label = export_label;
-                }
-                int done = export_done, total = export_total;
+                const std::string label = exporting.label();
+                const int done = exporting.done(), total = exporting.total();
                 ImGui::TextUnformatted(label.c_str());
                 char overlay[64];
                 if (total > 0)
@@ -979,15 +978,13 @@ int run(int argc, char **argv) {
                 ImGui::ProgressBar(
                     total > 0 ? static_cast<float>(done) / total : 0.0f,
                     ImVec2(ImGui::GetFontSize() * 24.0f, 0.0f), overlay);
-                ImGui::BeginDisabled(export_cancel);
+                ImGui::BeginDisabled(exporting.cancel);
                 if (ImGui::Button("Cancel"))
-                    export_cancel = true;  // terminates ffmpeg in flight
+                    exporting.cancel = true;  // terminates ffmpeg in flight
                 ImGui::EndDisabled();
-                if (export_future.wait_for(std::chrono::seconds(0)) ==
-                    std::future_status::ready) {
-                    std::string result = export_future.get();
-                    set_status(result,
-                               result.rfind("Export failed", 0) == 0);
+                if (exporting.finished()) {
+                    if (finish_export() && smoke)
+                        smoke_failed = true;
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();
@@ -996,7 +993,7 @@ int run(int argc, char **argv) {
 
         // Loading modal: shows the scan, allows cancelling it, and swaps
         // the loaded state in when the worker finishes.
-        if (load_future.valid()) {
+        if (loading.pending()) {
             if (!ImGui::IsPopupOpen("Loading"))
                 ImGui::OpenPopup("Loading");
             if (ImGui::BeginPopupModal("Loading", nullptr,
@@ -1004,13 +1001,13 @@ int run(int argc, char **argv) {
                 ImGui::Text("Loading %s", loading_name.c_str());
                 ImGui::TextDisabled(
                     "Probing streams, keyframes and GOP structure...");
-                ImGui::BeginDisabled(load_cancel);
+                ImGui::BeginDisabled(loading.cancel);
                 if (ImGui::Button("Cancel"))
-                    load_cancel = true;
+                    loading.cancel = true;
                 ImGui::EndDisabled();
-                if (load_future.wait_for(std::chrono::seconds(0)) ==
-                    std::future_status::ready) {
-                    finish_load(load_future.get());
+                if (loading.finished()) {
+                    loading.take();
+                    finish_load(std::move(load_result));
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();
@@ -1056,8 +1053,8 @@ int run(int argc, char **argv) {
 
         // Unsaved edits guard on window close. Waits for cancelled work to
         // wind down first: modals here are siblings, not a stack.
-        if (pending_close && !export_future.valid() &&
-            !load_future.valid() && !dialog_future.valid()) {
+        if (pending_close && !exporting.pending() &&
+            !loading.pending() && !dialog.pending()) {
             if (!ImGui::IsPopupOpen("Unsaved edits"))
                 ImGui::OpenPopup("Unsaved edits");
             if (ImGui::BeginPopupModal("Unsaved edits", nullptr,
@@ -1131,29 +1128,36 @@ int run(int argc, char **argv) {
 
         // The frame budget starts once the file is in; counting scan-time
         // frames would end smoke before playback on a slow machine.
-        if (smoke && model && ++frames >= 180)
-            break;
+        if (smoke && model && ++frames >= 180) {
+            // A scripted run can end with a merged export of what is
+            // loaded (TRIMMER_SMOKE_EXPORT names the file), which is the
+            // one way to drive the export job without a person.
+            const char *out = std::getenv("TRIMMER_SMOKE_EXPORT");
+            if (out && !smoke_exported && !exporting.pending()) {
+                smoke_exported = true;
+                start_export(true, out);
+            }
+            if (!exporting.pending())
+                break;
+        }
     }
     // Stop still-running background work (their ffmpeg children would
     // otherwise keep the process alive long after the window is gone), and
     // join the export worker before teardown so the process doesn't linger
     // headless while ffmpeg observes the cancel.
-    peaks_cancel = true;
-    export_cancel = true;
-    load_cancel = true;
+    peaks_job.cancel = true;
+    exporting.cancel = true;
+    loading.cancel = true;
     // Gone from the screen first: the joins below can take a moment (or,
     // with a system dialog still open, until the user dismisses it) and a
     // dead window left up reads as a hang.
     glfwHideWindow(win);
-    if (export_future.valid())
-        export_future.wait();
-    if (load_future.valid())
-        load_future.wait();
+    exporting.wait();
+    loading.wait();
     // A dialog worker still blocked in the portal call must finish before
     // NFD_Quit tears down its dbus connection under it. (The window is
     // already hidden; the user dismisses the orphaned dialog.)
-    if (dialog_future.valid())
-        dialog_future.wait();
+    dialog.wait();
 
     if (smoke) {
         double mpv_duration = 0.0;
@@ -1169,9 +1173,8 @@ int run(int argc, char **argv) {
 
     if (nfd_ok)
         NFD_Quit();
-    if (peaks_future.valid())
-        peaks_future.wait();
-    return 0;
+    peaks_job.wait();
+    return smoke_failed ? 1 : 0;
 }
 
 int main(int argc, char **argv) {
