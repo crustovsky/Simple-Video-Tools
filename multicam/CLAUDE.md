@@ -394,11 +394,34 @@ tile the programme exactly. Then, per piece:
 
 - **Main camera:** `core/`'s smart render (`plan_segment` +
   `render_part`): stream copy between keyframes, re-encode only the
-  edges, whole-piece re-encode for open-GOP sources. A clip is only
-  copied when it already is what the output is: the reference clip's
-  codec, pixel format and size, the project's frame rate, constant frame
-  rate, no rotation, seekable to the frame. Otherwise it is re-encoded
-  like any other angle.
+  edges. A clip is only copied when it already is what the output is:
+  the reference clip's codec, pixel format and size, the project's
+  frame rate, constant frame rate, no rotation, seekable to the frame,
+  closed GOPs, no look and no turn. Otherwise it is re-encoded like any
+  other angle. **Open GOPs are the common case, not the exception**:
+  the first real shoot's Sony XAVC S files are open-GOP H.264, so none
+  of the main camera was copied (35 minutes: 12 minutes of rendering,
+  9 Mbit/s out of the camera's 49 at the default quality).
+  `main_copy_blocker` gives the reason and the export window shows it.
+- **Stretches:** re-encoded pieces are rendered `RENDER_CHUNK` (750)
+  programme frames at a time, on fixed frames of the programme, each a
+  cached part. Moving a cut renders again only the stretches that touch
+  it; everything else is found in `proxies/render`. A part's file time
+  is touched when it is used, and after a whole export the parts it did
+  not use and that are a day old are removed.
+- **Scans are kept**: the open-GOP flag and the keyframe list of a
+  main-camera clip are stored beside the parts (`.gop`, `.keys`, keyed
+  by path, size and time of writing). The open-GOP check reads 12 s and
+  is asked first; the keyframe scan reads the whole file and is only
+  needed for a clip that will be copied.
+- **A range:** `export_programme(..., first, last)` renders frames
+  [first, last) only, audio trimmed to match. In the editor `I` and `O`
+  mark it (not saved), the export window offers it, and
+  `multicam export PROJECT OUT FROM TO` takes seconds. It shares the
+  cached parts with whole exports where the stretches coincide.
+- **Quality:** `output.crf` in the project (0 or absent: 18), set in
+  the export window (15 and 12 offered). It replaces the CRF in
+  `encode_args`; the VBV cap at 1.5 times the source's bitrate stays.
 - **Other angles:** re-encoded with `core/`'s matched parameters
   (`encode_args` from the main camera's longest clip), forced to the
   output rate, scaled and padded to the output size. Seeks to the mapped

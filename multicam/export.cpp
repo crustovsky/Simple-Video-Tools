@@ -1,11 +1,14 @@
 #include "export.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <stdexcept>
 
 #include <stdlib.h>
@@ -56,20 +59,30 @@ class Exporter {
 public:
     Exporter(const Project &p, const std::string &project_dir,
              const std::string &out_path, const Progress &progress,
-             const std::atomic<bool> *cancel, size_t join_limit)
+             const std::atomic<bool> *cancel, size_t join_limit, int first,
+             int last)
         : p_(p), project_dir_(project_dir), join_limit_(join_limit),
           out_(fs::absolute(out_path).lexically_normal()),
           cache_(fs::path(project_dir) / "proxies" / "render"),
           temp_(out_.parent_path()), progress_(progress), cancel_(cancel),
-          total_(programme_frames(p)) {}
+          first_(std::clamp(first, 0, programme_frames(p))),
+          last_(last < 0 ? programme_frames(p)
+                         : std::clamp(last, first_, programme_frames(p))),
+          total_(last_ - first_) {}
 
     void run() {
         check_target();
-        scan_main_camera();
         fs::create_directories(cache_);
-        for (const Piece &piece : plan_pieces(p_))
-            render(piece);
+        scan_main_camera();
+        for (Piece piece : plan_pieces(p_)) {
+            piece.first = std::max(piece.first, first_);
+            piece.last = std::min(piece.last, last_);
+            if (piece.first < piece.last)
+                render(piece);
+        }
         join_and_mux();
+        if (total_ == programme_frames(p_))
+            prune_cache();
     }
 
 private:
@@ -90,7 +103,9 @@ private:
         const std::string ext = out_.extension().string();
         check(ext == ".mp4" || ext == ".mkv" || ext == ".mov",
               "Export to .mp4, .mkv or .mov.");
-        check(total_ > 0, "The programme is empty.");
+        check(total_ > 0, programme_frames(p_) > 0
+                              ? "There is nothing in that range."
+                              : "The programme is empty.");
         for (const Source &s : p_.sources)
             check(fs::path(s.path).lexically_normal() != out_,
                   "That would overwrite a source file.");
@@ -137,17 +152,24 @@ private:
             // be copied, only encoded.
             scan.copyable = scan.copyable && s.turn == 0 &&
                             p_.look(s.device).neutral();
-            if (scan.copyable) {
-                scan.keyframes = cutter::keyframes(s.path, cancel_);
-                scan.info.open_gop =
-                    cutter::is_open_gop(s.path, i.vcodec, cancel_);
-            }
+            // Nor can open GOPs be cut and joined (core finding 5).
+            // Those clips go the way of every other angle, whose parts
+            // are kept for the next export. Asked first: it reads a few
+            // seconds, the keyframe scan the whole file.
+            if (scan.copyable)
+                scan.copyable = !open_gop(s, i.vcodec);
+            if (scan.copyable)
+                scan.keyframes = keyframes(s);
             scans_[s.id] = std::move(scan);
         }
         width_ = ref->width;
         height_ = ref->height;
 
         encode_ = cutter::encode_args(format_);
+        if (p_.crf > 0)
+            for (size_t i = 0; i + 1 < encode_.size(); i++)
+                if (encode_[i] == "-crf")
+                    encode_[i + 1] = std::to_string(p_.crf);
         if (format_.vcodec == "hevc")  // keep the result trimmer-friendly
             encode_.insert(encode_.end(), {"-x265-params", "open-gop=0"});
         encode_.push_back("-an");
@@ -155,6 +177,75 @@ private:
         const std::vector<std::string> lead =
             cutter::uniform_lead_args(p_.fps());
         encode_.insert(encode_.end(), lead.begin(), lead.end());
+    }
+
+    // What a scan of a main-camera clip found, kept beside the rendered
+    // parts: reading an hour-long file from end to end before every
+    // export is a wait of its own. The key holds the file's size, and
+    // its time of writing guards against a same-sized replacement.
+    fs::path scan_file(const Source &s, const char *what) const {
+        std::error_code ec;
+        const auto written = fs::last_write_time(s.path, ec);
+        return cache_ /
+               (hash_hex(file_key(s.path, project_dir_) + "|" +
+                         std::to_string(
+                             written.time_since_epoch().count())) +
+                "." + what);
+    }
+    bool open_gop(const Source &s, const std::string &vcodec) const {
+        const fs::path file = scan_file(s, "gop");
+        if (std::ifstream in(file); in.good()) {
+            char c = 0;
+            if (in.get(c) && (c == '0' || c == '1'))
+                return c == '1';
+        }
+        const bool open = cutter::is_open_gop(s.path, vcodec, cancel_);
+        std::ofstream(file) << (open ? '1' : '0');
+        return open;
+    }
+    std::vector<double> keyframes(const Source &s) const {
+        const fs::path file = scan_file(s, "keys");
+        std::vector<double> times;
+        if (std::ifstream in(file, std::ios::binary); in.good()) {
+            uint64_t n = 0;
+            in.read(reinterpret_cast<char *>(&n), sizeof n);
+            if (in.good() && n < (1u << 28)) {
+                times.resize(n);
+                in.read(reinterpret_cast<char *>(times.data()),
+                        static_cast<std::streamsize>(n * sizeof(double)));
+                if (in.good() && in.peek() == EOF)
+                    return times;
+            }
+        }
+        times = cutter::keyframes(s.path, cancel_);
+        const fs::path tmp = file.string() + ".part";
+        {
+            std::ofstream out(tmp, std::ios::binary);
+            const uint64_t n = times.size();
+            out.write(reinterpret_cast<const char *>(&n), sizeof n);
+            out.write(reinterpret_cast<const char *>(times.data()),
+                      static_cast<std::streamsize>(n * sizeof(double)));
+        }
+        std::error_code ec;
+        fs::rename(tmp, file, ec);
+        return times;
+    }
+
+    // After a whole export the parts it did not use are leftovers of
+    // earlier edits. Those untouched for a day go; newer ones may be
+    // what an undo, or a range being tried out, comes back to.
+    void prune_cache() const {
+        const std::set<std::string> used(parts_.begin(), parts_.end());
+        const auto old =
+            fs::file_time_type::clock::now() - std::chrono::hours(24);
+        std::error_code ec;
+        for (const auto &e : fs::directory_iterator(cache_, ec)) {
+            if (e.path().extension() != ".ts" ||
+                used.contains(e.path().string()))
+                continue;
+            if (fs::last_write_time(e.path(), ec) < old && !ec)
+                fs::remove(e.path(), ec);
+        }
     }
 
     // A re-encoded part, from the cache or rendered into it. `key` must
@@ -178,6 +269,11 @@ private:
                 fs::remove(tmp, ec);
                 throw;
             }
+        }
+        else {
+            // Used: the pruning goes by when a part was last wanted.
+            std::error_code ec;
+            fs::last_write_time(path, fs::file_time_type::clock::now(), ec);
         }
         parts_.push_back(path);
         done_ += frames;
@@ -247,9 +343,7 @@ private:
             std::lround(source_time(s, first / fps) * fps));
         const std::string label = fs::path(s.path).filename().string();
         std::vector<cutter::Part> plan =
-            scan.info.open_gop
-                ? std::vector<cutter::Part>{{in / fps, frames, true}}
-                : cutter::plan_segment(in, in + frames, fps, scan.keyframes);
+            cutter::plan_segment(in, in + frames, fps, scan.keyframes);
         for (const cutter::Part &part : plan) {
             check_cancel();
             const std::string path =
@@ -281,7 +375,15 @@ private:
                     "The main camera is HDR and " + s.id +
                     " is not; mixing SDR into an HDR programme isn't "
                     "supported. Pick an SDR main camera.");
-            render_reencoded(s, piece.first, frames);
+            // In stretches that begin on fixed frames of the programme,
+            // so that the parts away from a moved cut are found again.
+            for (int f = piece.first; f < piece.last;) {
+                const int stop = std::min(
+                    piece.last, (f / RENDER_CHUNK + 1) * RENDER_CHUNK);
+                check_cancel();
+                render_reencoded(s, f, stop - f);
+                f = stop;
+            }
             return;
         }
         // The probe's frame count is the limit of what can be copied; a
@@ -350,11 +452,17 @@ private:
         cmd.insert(cmd.end(), {"-dts_delta_threshold", "0.005"});
         cmd.insert(cmd.end(), {"-i", concat});
         const Source *master = p_.source(p_.master_audio);
-        if (master)
+        if (master) {
+            std::string af = programme_audio_filter(p_, *master);
+            if (total_ != programme_frames(p_))
+                af += ",atrim=start=" +
+                      cutter::fmt_seconds(first_ / p_.fps()) + ":end=" +
+                      cutter::fmt_seconds(last_ / p_.fps()) +
+                      ",asetpts=PTS-STARTPTS";
             cmd.insert(cmd.end(),
                        {"-i", master->path, "-map", "0:v:0", "-map", "1:a:0",
-                        "-af", programme_audio_filter(p_, *master), "-c:a",
-                        "aac", "-b:a", "256k"});
+                        "-af", af, "-c:a", "aac", "-b:a", "256k"});
+        }
         else
             cmd.insert(cmd.end(), {"-map", "0:v:0"});
         // That chaining goes by decode time, which leaves the first
@@ -387,6 +495,7 @@ private:
     TempDir temp_;
     const Progress &progress_;
     const std::atomic<bool> *cancel_;
+    const int first_, last_;  // the frames of the programme to export
     const int total_;
     int done_ = 0;
 
@@ -438,8 +547,32 @@ std::vector<Piece> plan_pieces(const Project &p) {
 
 void export_programme(const Project &p, const std::string &project_dir,
                       const std::string &out_path, const Progress &progress,
-                      const std::atomic<bool> *cancel, size_t join_limit) {
-    Exporter(p, project_dir, out_path, progress, cancel, join_limit).run();
+                      const std::atomic<bool> *cancel, size_t join_limit,
+                      int first, int last) {
+    Exporter(p, project_dir, out_path, progress, cancel, join_limit, first,
+             last)
+        .run();
+}
+
+std::string main_copy_blocker(const Project &p,
+                              const std::atomic<bool> *cancel) {
+    const Source *ref = nullptr;
+    for (const Source &s : p.sources)
+        if (s.device == p.main_device && s.has_video &&
+            (!ref || s.duration > ref->duration))
+            ref = &s;
+    if (!ref)
+        return "";
+    const cutter::VideoInfo i = cutter::probe(ref->path, cancel);
+    if (i.rotation && *i.rotation != 0)
+        return "its clips are stored turned";
+    if (i.vfr)
+        return "its frame rate varies";
+    if (cutter::seeks_imprecisely(i))
+        return "its files cannot be cut to the frame";
+    if (cutter::is_open_gop(ref->path, i.vcodec, cancel))
+        return "its files use open GOPs, which cannot be cut and joined";
+    return "";
 }
 
 }  // namespace multicam

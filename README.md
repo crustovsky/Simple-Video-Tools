@@ -110,7 +110,13 @@ takes seconds: `ffmpeg -i in.ts -c copy out.mkv`.
    you can judge it. Change an angle, delete a cut, undo.
 6. **Export** (`Ctrl+E`). The main camera's footage is copied where it
    can be, the other cameras are re-encoded to match it, and the result
-   is one file the length of the event.
+   is one file the length of the event. Many cameras record in a way
+   that cannot be cut and joined losslessly (open GOPs); then the main
+   camera is encoded too, and the export window says so. What was
+   rendered is kept, so exporting again after moving a cut is quick.
+   To look at one stretch without rendering everything, mark it with
+   `I` and `O` and export the marked range. The window also has a
+   quality setting.
 
 A camera that stopped recording, or a phone clip that covers only one
 song, simply has no picture for the rest: you can't cut to it there, and
@@ -143,6 +149,7 @@ anew in the export instead of copied, which the panel points out.
 | Left / Right, Home / End | one frame (Shift: one second), start / end |
 | Scroll, + / -, `\` | zoom the track, fit |
 | Ctrl+Z / Ctrl+Shift+Z | undo / redo |
+| I / O | mark a range to export on its own |
 | Ctrl+S / Ctrl+E | save / export |
 | F1 / F2 | keys / sync and settings |
 
@@ -163,6 +170,7 @@ From a shell, for scripting:
 multicam import gig.multicam.json rec/room.wav wide/*.MP4 phone=clip.mov
 multicam add gig.multicam.json phone2/*.MOV
 multicam export gig.multicam.json gig.mp4
+multicam export gig.multicam.json part.mp4 60 90   # only 1:00 to 1:30
 ```
 
 `match` sets one camera's colour correction from another's (the same

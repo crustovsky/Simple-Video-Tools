@@ -429,6 +429,8 @@ std::string to_json(const Project &p, const std::string &dir) {
         {"sources", sources},
         {"cuts", cuts},
     };
+    if (p.crf > 0)
+        doc["output"]["crf"] = p.crf;
     json looks = json::object();
     for (const auto &[device, l] : p.looks)
         if (!l.neutral())
@@ -463,6 +465,7 @@ Project from_json(const std::string &text, const std::string &dir) {
         p.width = out.at("width").get<int>();
         p.height = out.at("height").get<int>();
         p.main_device = out.at("main_device").get<std::string>();
+        p.crf = std::clamp(out.value("crf", 0), 0, 30);
         p.master_audio = doc.at("master_audio").get<std::string>();
         p.sync_reference = doc.at("sync_reference").get<std::string>();
 

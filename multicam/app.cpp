@@ -82,7 +82,8 @@ const char *HELP =
     "Scroll, + / -    zoom the track    \\  fit\n"
     "Ctrl+Z           undo      Ctrl+Shift+Z / Ctrl+Y  redo\n"
     "Ctrl+S           save\n"
-    "Ctrl+E           export the programme\n"
+    "I / O            mark a range (from / to the playhead) to export alone\n"
+    "Ctrl+E           export the programme, or the marked range\n"
     "F1 / F2          this list / sync and settings\n"
     "\n"
     "\"The cut\" is the one that starts the segment under the playhead.";
@@ -267,7 +268,8 @@ private:
             {"f2", ImGuiKey_F2},         {"s", ImGuiKey_S},
             {"y", ImGuiKey_Y},           {"e", ImGuiKey_E},           {"z", ImGuiKey_Z},
             {"backslash", ImGuiKey_Backslash}, {"equal", ImGuiKey_Equal},
-            {"minus", ImGuiKey_Minus},
+            {"minus", ImGuiKey_Minus},   {"i", ImGuiKey_I},
+            {"o", ImGuiKey_O},
         };
         if (name.size() == 1 && name[0] >= '1' && name[0] <= '9')
             return NUMBER_KEYS[name[0] - '1'];
@@ -357,14 +359,32 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     // Export: a save dialog (skipped in the self-test, and when the
     // desktop has no file-dialog portal), then the render.
     const bool dialogs = !smoke && NFD_Init() == NFD_OKAY;
-    std::string export_name = name;
-    if (const size_t at = export_name.rfind(".multicam.json");
+    std::string whole_name = name;
+    if (const size_t at = whole_name.rfind(".multicam.json");
         at != std::string::npos)
-        export_name.erase(at);
+        whole_name.erase(at);
     else
-        export_name = fs::path(name).stem().string();
-    export_name += ".mp4";
+        whole_name = fs::path(name).stem().string();
+    whole_name += ".mp4";
     Job exporting;
+    // A range of the programme to export alone (I and O), for a look at
+    // one stretch without rendering everything. Frames [in, out); -1:
+    // not set. Not kept in the project.
+    int mark_in = -1, mark_out = -1;
+    bool show_export = false;
+    bool export_marked = false;  // the export window's choice
+    int export_first = 0, export_last = -1;  // of the export being picked
+    // Why the main camera cannot be copied into an export, if it can't:
+    // found out in the background, it reads the start of a file.
+    std::string copy_blocker;
+    std::future<std::string> finding_blocker = std::async(
+        std::launch::async, [p = project]() -> std::string {
+            try {
+                return main_copy_blocker(p);
+            } catch (const std::exception &) {
+                return "";
+            }
+        });
     std::future<std::string> picking;
     std::string export_path;
     bool want_export = false;
@@ -521,13 +541,19 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             export_path = picking.get();
             if (!export_path.empty())
                 exporting.start(
-                    [p = project, dir, out = export_path](
+                    [p = project, dir, out = export_path,
+                     first = export_first, last = export_last](
                         const Progress &progress,
                         const std::atomic<bool> *cancel) {
-                        export_programme(p, dir, out, progress, cancel);
+                        export_programme(p, dir, out, progress, cancel, 200,
+                                         first, last);
                     },
                     "Export cancelled.");
         }
+        if (finding_blocker.valid() &&
+            finding_blocker.wait_for(std::chrono::seconds(0)) ==
+                std::future_status::ready)
+            copy_blocker = finding_blocker.get();
         if (exporting.result.valid() && !exporting.running()) {
             const std::string error = exporting.result.get();
             if (error.empty())
@@ -788,6 +814,18 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     if (focus + 1 < static_cast<int>(project.cuts.size()))
                         seek(project.cuts[focus + 1].frame);
                 }
+                // Marks keep in before out: setting one past the other
+                // drops the other.
+                if (pressed(ImGuiKey_I)) {
+                    mark_in = edit_frame;
+                    if (mark_out >= 0 && mark_out <= mark_in)
+                        mark_out = -1;
+                }
+                if (pressed(ImGuiKey_O)) {
+                    mark_out = edit_frame + 1;
+                    if (mark_in >= mark_out)
+                        mark_in = -1;
+                }
                 if (pressed(ImGuiKey_Comma, true))
                     nudge_cut(io.KeyShift ? -10 : -1);
                 if (pressed(ImGuiKey_Period, true))
@@ -873,14 +911,117 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             step_history(true);
         ImGui::SetItemTooltip("Ctrl+Shift+Z");
         ImGui::SameLine();
+        bool export_clicked = false;
         if (ImGui::Button("Export"))
-            want_export = true;
+            export_clicked = true;
         ImGui::SetItemTooltip("Render the programme to a video file "
                               "(Ctrl+E)");
-        if (want_export) {
+        const bool marked = mark_in >= 0 && mark_out > mark_in;
+        // Scripted runs have no window to answer: Ctrl+E exports at
+        // once there, the marked range if there is one. (The button
+        // opens the window even then, so that it can be looked at.)
+        if (export_clicked || (want_export && !smoke)) {
             want_export = false;
             pause();
+            show_export = true;
+            export_marked = marked;
+        }
+        bool go_export = false;
+        if (show_export) {
+            ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                                    ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+            if (ImGui::Begin("Export", &show_export,
+                             ImGuiWindowFlags_AlwaysAutoResize |
+                                 ImGuiWindowFlags_NoCollapse)) {
+                if (ImGui::RadioButton("The whole programme",
+                                       !export_marked))
+                    export_marked = false;
+                ImGui::BeginDisabled(!marked);
+                const std::string range =
+                    marked ? "The marked range, " +
+                                 timecode(mark_in, fps) + " to " +
+                                 timecode(mark_out, fps)
+                           : std::string("A marked range (press I and O "
+                                         "on the track to mark one)");
+                if (ImGui::RadioButton(range.c_str(),
+                                       export_marked && marked))
+                    export_marked = true;
+                ImGui::EndDisabled();
+                if (mark_in >= 0 || mark_out >= 0) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Clear marks")) {
+                        mark_in = mark_out = -1;
+                        export_marked = false;
+                    }
+                }
+                ImGui::Spacing();
+                static const std::pair<int, const char *> QUALITY[] = {
+                    {0, "Standard"},
+                    {15, "High (larger file)"},
+                    {12, "Very high (much larger file)"}};
+                const char *current = QUALITY[0].second;
+                for (const auto &[crf, label] : QUALITY)
+                    if (crf == project.crf)
+                        current = label;
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
+                if (ImGui::BeginCombo("quality", current)) {
+                    for (const auto &[crf, label] : QUALITY)
+                        if (ImGui::Selectable(label, crf == project.crf) &&
+                            crf != project.crf) {
+                            project.crf = crf;
+                            dirty = true;
+                        }
+                    ImGui::EndCombo();
+                }
+                ImGui::SetItemTooltip(
+                    "Of the picture that is encoded for the export. Kept "
+                    "in the project.");
+                ImGui::Spacing();
+                const bool changed =
+                    !project.look(project.main_device).neutral();
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
+                if (!copy_blocker.empty())
+                    ImGui::TextDisabled(
+                        "%s is encoded anew like the other cameras, not "
+                        "copied: %s. What was rendered before is kept, so "
+                        "after a change only the stretches around it are "
+                        "rendered again.",
+                        project.main_device.c_str(), copy_blocker.c_str());
+                else if (changed)
+                    ImGui::TextDisabled(
+                        "%s has a colour correction, so it is encoded anew "
+                        "instead of copied.",
+                        project.main_device.c_str());
+                else if (!finding_blocker.valid())
+                    ImGui::TextDisabled(
+                        "%s is copied as it is wherever it is on screen; "
+                        "only the other cameras are encoded.",
+                        project.main_device.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::Spacing();
+                if (ImGui::Button("Export...")) {
+                    go_export = true;
+                    show_export = false;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel"))
+                    show_export = false;
+            }
+            ImGui::End();
+        }
+        if (want_export && smoke) {
+            want_export = false;
+            go_export = true;
+            export_marked = marked;
+        }
+        if (go_export) {
+            pause();
             say("");
+            export_first = export_marked && marked ? mark_in : 0;
+            export_last = export_marked && marked ? mark_out : -1;
+            std::string export_name = whole_name;
+            if (export_last >= 0)
+                export_name.insert(export_name.rfind('.'), " (part)");
             if (dialogs)
                 picking = std::async(std::launch::async, pick_export_path,
                                      dir, export_name);
@@ -1257,6 +1398,22 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     draw->PopClipRect();
                 }
             }
+            // The marked range: a bar along the top of the track, with
+            // an end left open while only one mark is set.
+            if (mark_in >= 0 || mark_out >= 0) {
+                const ImU32 mark = IM_COL32(255, 200, 60, 255);
+                const float m0 = mark_in >= 0 ? x_of(mark_in) : a.x;
+                const float m1 = mark_out >= 0 ? x_of(mark_out) : b.x;
+                if (mark_in >= 0 && mark_out >= 0)
+                    draw->AddRectFilled(ImVec2(m0, bar_top - 3),
+                                        ImVec2(m1, bar_top + 1), mark);
+                if (mark_in >= 0)
+                    draw->AddRectFilled(ImVec2(m0, bar_top - 3),
+                                        ImVec2(m0 + 2, b.y), mark);
+                if (mark_out >= 0)
+                    draw->AddRectFilled(ImVec2(m1 - 2, bar_top - 3),
+                                        ImVec2(m1, b.y), mark);
+            }
             const float px = x_of(frame);
             draw->AddLine(ImVec2(px, a.y), ImVec2(px, b.y),
                           IM_COL32(255, 255, 255, 255), 2.0f);
@@ -1408,7 +1565,9 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     "Colour correction per camera. Nothing is written to "
                     "the recordings: the numbers are kept in the project "
                     "and applied in this preview and in the export.");
-                if (!project.look(project.main_device).neutral())
+                // Only news when it would otherwise have been copied.
+                if (!project.look(project.main_device).neutral() &&
+                    copy_blocker.empty() && !finding_blocker.valid())
                     ImGui::TextColored(
                         ImVec4(1.0f, 0.75f, 0.35f, 1.0f),
                         "%s is the main camera: corrected, it is encoded "

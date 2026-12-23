@@ -67,6 +67,9 @@ struct Project {
     int fps_num = 25, fps_den = 1;
     int width = 0, height = 0;
     std::string main_device;     // sets the output format; stream-copied
+    // Quality of what the export encodes (x264/x265 CRF: lower is
+    // better and larger). 0: the default, 18.
+    int crf = 0;
     std::string master_audio;    // source id; its span is the programme
     std::string sync_reference;  // source id the others were aligned to
     std::vector<Source> sources;

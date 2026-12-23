@@ -3,6 +3,7 @@
 // `multicam PROJECT` opens the editor; the subcommands do the import and
 // proxy work from the shell.
 
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -36,7 +37,7 @@ const char *USAGE =
     "  multicam match PROJECT.multicam.json DEVICE TARGET\n"
     "      Set DEVICE's colour correction so that it resembles TARGET,\n"
     "      measured where both were recording. Needs the proxies.\n"
-    "  multicam export PROJECT.multicam.json OUT.mp4\n"
+    "  multicam export PROJECT.multicam.json OUT.mp4 [FROM TO]\n"
     "      Render the programme from the original files.\n"
     "  multicam show PROJECT.multicam.json\n";
 
@@ -130,15 +131,23 @@ int run(const std::vector<std::string> &args) {
                     l.brightness, l.contrast, l.saturation);
         return 0;
     }
-    if (args.size() == 3 && args[0] == "export") {
+    if ((args.size() == 3 || args.size() == 5) && args[0] == "export") {
         const multicam::Project p = multicam::load(args[1]);
+        // Optionally only a stretch: FROM and TO in seconds.
+        int first = 0, last = -1;
+        if (args.size() == 5) {
+            first = static_cast<int>(std::lround(std::stod(args[3]) * p.fps()));
+            last = static_cast<int>(std::lround(std::stod(args[4]) * p.fps()));
+        }
         multicam::export_programme(
             p, std::filesystem::absolute(args[1]).parent_path().string(),
-            args[2], [](int done, int total, const std::string &label) {
+            args[2],
+            [](int done, int total, const std::string &label) {
                 std::fprintf(stderr, "\rexport %3d%%  %-40s",
                              total ? done * 100 / total : 100,
                              label.c_str());
-            });
+            },
+            nullptr, 200, first, last);
         std::fprintf(stderr, "\n");
         return 0;
     }
