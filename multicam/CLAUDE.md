@@ -296,7 +296,10 @@ edits included), the result is saved, and `run_app` returns `REOPEN` so
 that `main` opens the editor on it again; a fresh session is the simple
 way to a grid with another camera in it and preview copies for the new
 clips. Undo history does not survive that. A scripted run takes the
-files from `MULTICAM_SMOKE_ADD`.
+files from `MULTICAM_SMOKE_ADD`. The button pauses first and the job
+waits for the live pass to be written into the cuts, or switches made
+during playback would be missing from the copy and lost on reopen; it
+is disabled while a dialog or another job is up.
 
 ## Who is the main camera, and whose sound
 
@@ -357,6 +360,21 @@ absolute path and not the mtime: a project folder that is moved, or
 copied to another machine, keeps its preview copies and rendered parts.
 The encoder settings are not in the proxy key; change `proxy.cpp`'s
 encode line and old proxies must be deleted by hand.
+
+**Every preview copy carries the same colour tags** (BT.709, limited
+range; `TAGS`, a `setparams` filter, because the encoder takes them
+from the frames and ignores `-color_trc` and friends as output
+options), the black filler included. Where a tile's EDL goes from a
+file with one set of tags to a file with another, mpv rebuilds its
+filter graph, and an exact seek that lands on the last frame before
+that never completes: `seeking` stays true, and since the editor sends
+one seek at a time the transport is dead from then on. Camera files
+tagged BT.709 after untagged filler did exactly that one frame before
+each clip began (found when the screenshot script hung on real
+footage; generated test clips are untagged like the filler, which is
+why no test had met it). The key ends in `|709`; a copy under the
+older name is retagged in place of an encode (`retag`: stream copy
+with `h264_metadata`, a second for a 35 minute clip) and removed.
 
 - Constant frame rate at the project fps. Phones record variable frame
   rate, so this step matters.
@@ -455,12 +473,16 @@ tile the programme exactly. Then, per piece:
   that is two frames. If the clip runs out early its last frame is held, so a part is
   never short.
   **Which source frame:** the one nearest in time to the output
-  frame's. The seek goes half an output frame early and the `fps`
+  frame's. The seek goes a fifth of a second early and the `fps`
   filter is told where output frame 0 lies (`start_time`); without
   that it starts counting at whatever frame the seek yields first, and
   a part from a clip off the output's grid (every phone) could play one
   frame early throughout. Found by the phone-style export test, not by
-  eye: 40 ms does not show in a side by side.
+  eye: 40 ms does not show in a side by side. The lead has to cover one
+  of the *clip's* frames, not one of the output's: with half an output
+  frame, a 25 fps angle in a 50 fps programme repeated a frame at every
+  join of two rendered stretches (found in review; the slower-angle
+  test holds it).
 - **Clip edges:** `clip_frames` (project.cpp) is the one answer to
   which programme frames a clip has a picture for; `coverage`,
   `covered_ranges`, `plan_pieces` and the preview layout all use it.

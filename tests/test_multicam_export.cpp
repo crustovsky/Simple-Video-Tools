@@ -694,3 +694,74 @@ TEST_CASE("a 29.97 main camera is copied frame for frame") {
     }
     CHECK(wrong == 0);
 }
+
+TEST_CASE("a slower angle in a faster programme has no hiccup at a join") {
+    std::string ffmpeg;
+    try {
+        ffmpeg = paths::binary_path("ffmpeg");
+    } catch (const std::exception &) {
+        SKIP_UNLESS_REQUIRED("ffmpeg not found");
+    }
+    const support::TmpDir tmp("multicam-export-rate-test");
+    const fs::path &dir = tmp.path;
+    auto make = [&](const std::string &name, const std::string &rate) {
+        // A bar that crosses 300 pixels every two seconds of the clip's
+        // own time: one pixel is under 7 ms.
+        const subprocess::RunResult r = subprocess::run(
+            {ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+             "color=c=black:s=320x180:r=" + rate +
+                 ",geq=lum='if(between(X,mod(150*T,300),mod(150*T,300)+2),"
+                 "235,16)':cb=128:cr=128",
+             "-f", "lavfi", "-i", "sine=f=300", "-t", "17", "-c:v",
+             "libx264", "-preset", "ultrafast", "-g", "25", "-pix_fmt",
+             "yuv420p", "-c:a", "aac", (dir / name).string()});
+        if (r.status != 0)
+            SKIP_UNLESS_REQUIRED("could not make a test clip: " + r.err);
+    };
+    make("a.mp4", "50");
+    make("b.mp4", "25");
+    Project p = multicam::import_sources({
+        {"A", (dir / "a.mp4").string()},
+        {"B", (dir / "b.mp4").string()},
+    });
+    p.main_device = "A";
+    REQUIRE(p.fps_num == 50);
+    // B's frames fall between the programme's, and it is on screen
+    // across the join of two rendered stretches (frame 750).
+    p.sources[1].offset = 0.013;
+    p.cuts = {{0, "A"}, {700, "B"}};
+    const std::string out = (dir / "out.mp4").string();
+    multicam::export_programme(p, dir.string(), out, nullptr, nullptr, 200,
+                               720, 780);
+    const std::string raw = out + ".gray";
+    REQUIRE(subprocess::run({ffmpeg, "-v", "error", "-y", "-i", out, "-vf",
+                             "scale=320:2:flags=area", "-pix_fmt", "gray",
+                             "-f", "rawvideo", raw})
+                .status == 0);
+    std::ifstream f(raw, std::ios::binary);
+    const std::vector<unsigned char> px((std::istreambuf_iterator<char>(f)),
+                                        std::istreambuf_iterator<char>());
+    REQUIRE(px.size() == 60 * 640);
+    int wrong = 0;
+    for (int n = 0; n < 60; n++) {
+        double sum = 0, weight = 0;
+        for (int x = 0; x < 320; x++)
+            if (px[n * 640 + x] > 80) {
+                sum += x * static_cast<double>(px[n * 640 + x]);
+                weight += px[n * 640 + x];
+            }
+        const double want = std::fmod(
+            multicam::source_time(p.sources[1], (720 + n) / 50.0), 2.0);
+        const double shown = weight > 0 ? (sum / weight - 1) / 150 : -1;
+        // The clip's frame nearest in time: within half of its 40 ms,
+        // and a pixel for where the bar is drawn.
+        double off = std::abs(shown - want);
+        off = std::min(off, 2.0 - off);
+        if (shown < 0 || off > 0.028) {
+            wrong++;
+            UNSCOPED_INFO("frame " << 720 + n << ": shows " << shown
+                                   << " s, want " << want);
+        }
+    }
+    CHECK(wrong == 0);
+}

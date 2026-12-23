@@ -83,6 +83,32 @@ const std::vector<std::string> H264 = {
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
     "-g", "12", "-bf", "0", "-pix_fmt", "yuv420p"};
 
+// Every preview copy says the same about its colour, the black filler
+// included. Where a tile goes from one file to the next and the two
+// differ (a camera's clip tagged BT.709 after filler tagged nothing),
+// mpv rebuilds the filter graph, and a seek that lands on the last frame
+// before the change never completes: the playhead is pinned there for
+// good. Tags only; the pixels are what they were. (As a filter: the
+// encoder takes these from the frames, not from output options.)
+const std::string TAGS =
+    "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:"
+    "range=tv";
+
+// The same for a copy made before that rule: its tags rewritten in
+// place of an encode (a second, where the encode took minutes).
+void retag(const std::string &old, const std::string &out,
+           const std::atomic<bool> *cancel) {
+    render({paths::binary_path("ffmpeg"), "-v", "error", "-y", "-i", old,
+            "-map", "0:v:0", "-c", "copy", "-bsf:v",
+            "h264_metadata=colour_primaries=1:transfer_characteristics=1:"
+            "matrix_coefficients=1:video_full_range_flag=0",
+            "-colorspace", "bt709", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-color_range", "tv"},
+           "matroska", out, cancel, nullptr);
+    std::error_code ec;
+    fs::remove(old, ec);
+}
+
 void build_video(const Project &p, const Grid &g, const Source &s,
                  const std::string &out, const std::atomic<bool> *cancel,
                  const std::function<void(int)> &on_frame) {
@@ -100,7 +126,7 @@ void build_video(const Project &p, const Grid &g, const Source &s,
             (is_hdr(s.color_transfer) && !p.hdr_output()
                  ? tonemap_filter(s.color_transfer)
                  : std::string()) +
-            fit_filter(g.tile_w, g.tile_h)};
+            fit_filter(g.tile_w, g.tile_h) + "," + TAGS};
     cmd.insert(cmd.end(), H264.begin(), H264.end());
     render(std::move(cmd), "matroska", out, cancel, on_frame);
 }
@@ -112,7 +138,8 @@ void build_black(const Project &p, const Grid &g, const std::string &out,
         "-i",
         "color=black:s=" + std::to_string(g.tile_w) + "x" +
             std::to_string(g.tile_h) + ":r=" + fps_text(p) +
-            ":d=" + std::to_string(FILLER_SECONDS)};
+            ":d=" + std::to_string(FILLER_SECONDS),
+        "-vf", TAGS};
     cmd.insert(cmd.end(), H264.begin(), H264.end());
     render(std::move(cmd), "matroska", out, cancel, nullptr);
 }
@@ -199,21 +226,23 @@ ProxySet proxy_paths(const Project &p, const Grid &g,
     auto in_dir = [&](const std::string &name) {
         return (fs::path(set.dir) / name).string();
     };
-    for (const Source &s : p.sources)
+    for (const Source &s : p.sources) {
+        if (!s.has_video) {
+            set.video.push_back("");
+            set.legacy.push_back("");
+            continue;
+        }
+        const std::string key =
+            file_key(s.path, project_dir) + "|" + tile + "|" +
+            fmt("%.9f", s.rate) +
+            (s.turn ? "|turn" + std::to_string(s.turn) : "") +
+            (is_hdr(s.color_transfer) && !p.hdr_output() ? "|sdr2" : "");
+        // "|709": uniformly tagged (see H264). The name without it is
+        // the same picture from before that, which is retagged.
         set.video.push_back(
-            s.has_video
-                ? in_dir(s.id + "-" +
-                         hash_hex(file_key(s.path, project_dir) + "|" + tile + "|" +
-                                  fmt("%.9f", s.rate) +
-                                  // Older proxies (no turn, HDR left
-                                  // as it was) keep their names.
-                                  (s.turn ? "|turn" + std::to_string(s.turn)
-                                          : "") +
-                                  (is_hdr(s.color_transfer) && !p.hdr_output()
-                                       ? "|sdr2"
-                                       : "")) +
-                         ".mkv")
-                : "");
+            in_dir(s.id + "-" + hash_hex(key + "|709") + ".mkv"));
+        set.legacy.push_back(in_dir(s.id + "-" + hash_hex(key) + ".mkv"));
+    }
     if (const Source *master = p.source(p.master_audio))
         set.audio = in_dir(
             master->id + "-" +
@@ -225,7 +254,7 @@ ProxySet proxy_paths(const Project &p, const Grid &g,
             ".flac");
     std::string safe = tile;
     std::replace(safe.begin(), safe.end(), '/', '_');
-    set.black = in_dir("black-" + safe + ".mkv");
+    set.black = in_dir("black-" + safe + "-709.mkv");
     set.edl = in_dir("preview.edl");
     return set;
 }
@@ -245,6 +274,12 @@ void build_proxies(const Project &p, const Grid &g, const ProxySet &set,
         const Source &s = p.sources[i];
         if (set.video[i].empty() || fs::exists(set.video[i]))
             continue;
+        if (i < set.legacy.size() && fs::exists(set.legacy[i])) {
+            if (progress)
+                progress(0, 0, fs::path(s.path).filename().string());
+            retag(set.legacy[i], set.video[i], cancel);
+            continue;
+        }
         jobs.push_back({&s, set.video[i],
                         static_cast<int>(s.duration / s.rate * p.fps())});
         total += jobs.back().frames;
@@ -257,6 +292,12 @@ void build_proxies(const Project &p, const Grid &g, const ProxySet &set,
     if (!fs::exists(set.black)) {
         report(0, "filler");
         build_black(p, g, set.black, cancel);
+        // The filler of before the tags, which nothing plays any more.
+        std::string old = set.black;
+        const std::string mark = "-709.mkv";
+        old.replace(old.size() - mark.size(), mark.size(), ".mkv");
+        std::error_code ec;
+        fs::remove(old, ec);
     }
     const Source *master = p.source(p.master_audio);
     if (master && !fs::exists(set.audio)) {
