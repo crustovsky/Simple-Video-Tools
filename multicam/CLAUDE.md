@@ -61,7 +61,16 @@ Modules:
 - `proxy.{h,cpp}`: proxy cache, the mpv EDL, the stacking graph.
 - `edit.{h,cpp}`: cut-list operations, coverage ranges, undo history.
 - `export.{h,cpp}`: the plan (`plan_pieces`) and the render.
-- `app.{h,cpp}`: the editor window (uses `ui/`).
+- `session.{h,cpp}`: one editing session, without a window: the
+  project, undo and redo, the live pass, the export marks, dirty, save
+  and autosave, and what each key does to the edit (returned as a
+  `Note` for the status line). No ImGui, no mpv, so it is unit-tested.
+- `app.{h,cpp}`: the editor window (uses `ui/`): drawing, playback,
+  dialogs and background jobs. It holds `const Project &project =
+  session.project()`, so anything that changes the edit has to go
+  through the session; the compiler refuses the rest. A new action
+  that changes the project gets a `Session` method and a test, not a
+  lambda in the frame loop.
 - `launcher.cpp`: the start window. New project: pick the recordings,
   pick where the project goes, import and sync with progress
   (`create_project`, the same call the CLI makes). Devices come from the
@@ -559,6 +568,14 @@ it); a killed export leaves its hidden temp folder behind.
 - **Mapping and placement:** offset, rate, nudge; the change to the main
   camera's clock keeps every source's sync; frame-grid snapping; coverage;
   project file round-trip and validation.
+- **Session:** what the keys do and say (cut, whole segment, move,
+  remove), a drag as one undo step, undo reporting when the preview must
+  be laid out again, a live pass landing as one step when playback
+  stops, marks keeping in before out, save, and the autosave's whole
+  life: written when due and changed, picked up when newer than the
+  project, ignored when older, unreadable or not asked for, removed on
+  save and on discard, and a failure to write reported without ending
+  the session.
 - **Editing:** every operation in `edit.h`: cuts refused without a
   picture, cuts kept between segments on one angle, moves stopped at neighbours and at the end
   of coverage, a live pass replacing what it played over, undo/redo.

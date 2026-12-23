@@ -32,6 +32,7 @@
 #include "mpv_view.h"
 #include "project.h"
 #include "proxy.h"
+#include "session.h"
 #include "window.h"
 
 namespace multicam {
@@ -274,33 +275,18 @@ double ruler_step(double span, float width, float label_width) {
 int run_app(const std::string &project_path, const std::string &smoke_ppm,
             const std::string &smoke_script) {
     const bool smoke = !smoke_ppm.empty();
-    Project project = load(project_path);
-    // Unsaved work is written beside the project every little while and
-    // removed on a save or a deliberate discard, so one that is still
-    // there, and newer than the project, is from a session that did not
-    // end properly (a crash, a power cut): carry on from it.
-    const std::string autosave_path = project_path + ".autosave";
-    // Scripted runs leave it alone unless asked, so that one test's
-    // edits never turn up in the next.
+    // The edit itself (project, undo, live pass, marks, save and
+    // autosave) is the session's; this function draws, plays and asks.
+    // Scripted runs leave the autosave alone unless asked, so that one
+    // test's edits never turn up in the next.
     const bool autosaving =
         !smoke || std::getenv("MULTICAM_SMOKE_AUTOSAVE") != nullptr;
-    bool restored = false;
-    {
-        std::error_code ec;
-        const auto kept = fs::last_write_time(autosave_path, ec);
-        if (autosaving && !ec &&
-            kept > fs::last_write_time(project_path, ec) && !ec) {
-            try {
-                project = load(autosave_path);
-                restored = true;
-            } catch (const std::exception &e) {
-                std::fprintf(stderr, "multicam: ignoring %s: %s\n",
-                             autosave_path.c_str(), e.what());
-            }
-        }
-    }
-    const std::string dir =
-        fs::absolute(project_path).lexically_normal().parent_path().string();
+    Session session(project_path, autosaving,
+                    smoke ? std::chrono::seconds(1)
+                          : std::chrono::seconds(20));
+    const Project &project = session.project();
+    bool restored = session.restored();
+    const std::string dir = session.dir();
     const Grid grid = grid_for(project);
     // Throws when a recording is missing; main() shows that in a window.
     ProxySet proxies = proxy_paths(project, grid, dir);
@@ -337,10 +323,6 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         whole_name = fs::path(name).stem().string();
     whole_name += ".mp4";
     background::Job exporting;
-    // A range of the programme to export alone (I and O), for a look at
-    // one stretch without rendering everything. Frames [in, out); -1:
-    // not set. Not kept in the project.
-    int mark_in = -1, mark_out = -1;
     bool show_export = false;
     bool export_marked = false;  // the export window's choice
     int export_first = 0, export_last = -1;  // of the export being picked
@@ -369,27 +351,23 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     bool stale = false;       // a nudge changed what the preview must show
     int reload_frame = 0;     // where to come back after a rebuild
 
-    History history;
-    bool dirty = restored;
     bool title_dirty = false;
-    std::string autosaved = restored ? to_json(project, dir) : "";
-    bool autosave_exists = restored;
-    auto autosave_at = std::chrono::steady_clock::now();
-    const auto autosave_every =
-        smoke ? std::chrono::seconds(1) : std::chrono::seconds(20);
     std::string status = "Building proxies...";
     bool status_error = false;
     auto say = [&](std::string text, bool error = false) {
         status = std::move(text);
         status_error = error;
     };
+    // What the session has to say about an action, if anything.
+    auto tell = [&](const Note &note) {
+        if (!note.text.empty())
+            say(note.text, note.error);
+    };
 
     int target = -1;         // frame of a seek not yet landed, or -1
     bool want_seek = false;  // target still has to be sent to mpv
     bool play_on_land = false;
     int settle = 0;  // frames waited for a sent seek to show up
-
-    std::vector<Cut> pass;  // live switches not yet written to the cuts
 
     // Replaying a cut: play from before it to after it, then come back.
     struct {
@@ -402,7 +380,6 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     double view0 = 0.0, view1 = total_frames;  // frames the track shows
     int drag_cut = -1;
     int menu_cut = -1;  // the segment the right-click menu is for
-    bool drag_recorded = false;
 
     bool show_help = false, show_sync = false, ask_close = false;
     bool show_look = false;
@@ -411,7 +388,6 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     // moves, and after an undo.
     std::map<std::string, Look> shown_looks = project.looks;
     std::chrono::steady_clock::time_point looks_shown_at{};
-    bool look_recorded = false;  // this slider drag has its undo step
     std::map<std::string, int> match_target;  // per device: index chosen
     struct Matched {
         std::string device, error;
@@ -443,14 +419,14 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         }
         // Closing asks first while there is something to lose: unsaved
         // cuts, or an export that closing would cancel.
-        if (window.should_close() && (dirty || exporting.running()) &&
+        if (window.should_close() && (session.dirty() || exporting.running()) &&
             (!smoke || scripted)) {
             window.set_should_close(false);
             ask_close = true;
         }
-        if (title_dirty != dirty) {
-            title_dirty = dirty;
-            window.set_title((dirty ? "*" : "") + name + " - multicam");
+        if (title_dirty != session.dirty()) {
+            title_dirty = session.dirty();
+            window.set_title((session.dirty() ? "*" : "") + name + " - multicam");
         }
 
         // --- preview (re)builds ----------------------------------------
@@ -485,30 +461,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         }
         const bool busy = build.running();
 
-        // --- autosave ---------------------------------------------------
-        if (autosaving && dirty &&
-            std::chrono::steady_clock::now() - autosave_at >
-                autosave_every) {
-            autosave_at = std::chrono::steady_clock::now();
-            std::string now = to_json(project, dir);
-            if (now != autosaved) {
-                try {
-                    save(project, autosave_path);
-                    autosaved = std::move(now);
-                    autosave_exists = true;
-                } catch (const std::exception &e) {
-                    // A full or read-only disk: the session goes on,
-                    // and says why it is not being kept.
-                    say(std::string("Autosave failed: ") + e.what(), true);
-                }
-            }
-        } else if (!dirty && autosave_exists) {
-            // Saved, or the changes were undone by hand.
-            std::error_code ec;
-            fs::remove(autosave_path, ec);
-            autosave_exists = false;
-            autosaved.clear();
-        }
+        tell(session.autosave());
 
         // --- export -----------------------------------------------------
         if (picking.valid() &&
@@ -540,7 +493,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         // (Not before a live pass has been written into the cuts, or
         // while a colour match is still to land: the job works on the
         // project as it is at this moment.)
-        if (picking_add.valid() && pass.empty() && !matching.valid() &&
+        if (picking_add.valid() && !session.recording() &&
+            !matching.valid() &&
             picking_add.wait_for(std::chrono::seconds(0)) ==
                 std::future_status::ready) {
             std::vector<std::pair<std::string, std::string>> inputs;
@@ -570,7 +524,9 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 reopen_note = "Added " + std::to_string(*added) +
                               " recording(s). Their preview copies are "
                               "being made.";
-                dirty = false;
+                // The job saved a copy; this session's own state is let
+                // go with the window.
+                session.discard();
                 reopen = true;
                 window.set_should_close(true);
             }
@@ -611,13 +567,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         };
         // Write the live pass into the cut list.
         auto commit_pass = [&](int stop) {
-            if (pass.empty())
-                return;
-            history.checkpoint(project);
-            record_pass(project, pass, stop);
-            say(std::to_string(pass.size()) + " switch(es) recorded.");
-            pass.clear();
-            dirty = true;
+            tell(session.commit_pass(stop));
         };
         // Every way of stopping playback goes through here.
         auto pause = [&] {
@@ -633,13 +583,15 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         };
         // Try an edit on a copy; keep it, with an undo step, if it took.
         auto edit = [&](const std::function<bool(Project &)> &change) {
-            Project trial = project;
-            if (!change(trial))
-                return false;
-            history.checkpoint(project);
-            project = std::move(trial);
-            dirty = true;
-            return true;
+            return session.edit(change);
+        };
+        auto save_now = [&] {
+            try {
+                session.save();
+                say("Saved.");
+            } catch (const std::exception &e) {
+                say(e.what(), true);
+            }
         };
         auto start_review = [&](int cut_frame) {
             pause();
@@ -651,29 +603,20 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             seek(cut_frame - static_cast<int>(pre_roll * fps));
             play_on_land = true;
         };
-        // What the preview copies and their layout depend on.
-        auto nudges = [&] {
-            std::vector<double> out;
-            for (const Source &s : project.sources) {
-                out.push_back(s.nudge);
-                out.push_back(s.turn);
-            }
-            return out;
-        };
         // Undo or redo; the preview is laid out again only if a nudge
         // came or went with it.
         auto step_history = [&](bool redo) {
             pause();
-            const std::vector<double> before = nudges();
-            if (!(redo ? history.redo(project) : history.undo(project)))
+            const Session::Step step =
+                redo ? session.redo() : session.undo();
+            if (!step.done)
                 return;
-            dirty = true;
-            stale = stale || nudges() != before;
+            stale = stale || step.relayout;
             say(redo ? "Redone." : "Undone.");
         };
 
         // Playback ran into the end, or a review reached its stop.
-        if (!pass.empty() && paused && !busy)
+        if (session.recording() && paused && !busy)
             commit_pass(mpv_frame);
         if (review.active && !paused && target < 0 &&
             mpv_frame >= review.stop) {
@@ -715,20 +658,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             const std::string &device = grid.devices[i];
             if (!paused && !review.active) {
                 // Live: the hand is late, so the cut goes a little
-                // earlier, but never before the previous switch.
-                int f = std::max(0, mpv_frame - reaction);
-                if (!pass.empty())
-                    f = std::max(f, pass.back().frame + 1);
-                const std::string &on_air =
-                    pass.empty() ? project.cuts[cut_at(project, f)].angle
-                                 : pass.back().angle;
-                if (on_air == device)
-                    return;
-                if (!coverage(project, device, f)) {
-                    say(device + " has no picture here.", true);
-                    return;
-                }
-                pass.push_back({f, device});
+                // earlier.
+                tell(session.switch_live(mpv_frame - reaction, device));
                 return;
             }
             const int at = edit_frame;
@@ -736,18 +667,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 pause();
                 seek(at);
             }
-            const bool ok = edit([&](Project &p) {
-                return whole_segment ? set_angle(p, cut_at(p, at), device)
-                                     : cut_to(p, at, device);
-            });
-            if (ok)
-                say(whole_segment ? "Segment changed to " + device + "."
-                                  : "Cut to " + device + ".");
-            else if (!coverage(project, device,
-                               whole_segment
-                                   ? project.cuts[cut_at(project, at)].frame
-                                   : at))
-                say(device + " has no picture here.", true);
+            tell(session.cut_to(at, device, whole_segment));
         };
 
         // --- keys -------------------------------------------------------
@@ -761,28 +681,16 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             };
             const int focus = cut_at(project, edit_frame);  // "the cut"
             auto nudge_cut = [&](int by) {
-                if (focus == 0) {
-                    say("The first cut can't move.", true);
-                    return;
-                }
-                int landed = -1;
-                edit([&](Project &p) {
-                    landed = move_cut(p, focus, p.cuts[focus].frame + by);
-                    return landed != project.cuts[focus].frame;
-                });
+                Note note;
+                const int landed = session.nudge_cut(edit_frame, by, note);
+                tell(note);
                 if (landed >= 0)
                     start_review(landed);
             };
             if (io.KeyCtrl) {
                 if (pressed(ImGuiKey_S)) {
                     pause();
-                    try {
-                        save(project, project_path);
-                        dirty = false;
-                        say("Saved.");
-                    } catch (const std::exception &e) {
-                        say(e.what(), true);
-                    }
+                    save_now();
                 }
                 if (pressed(ImGuiKey_E))
                     want_export = true;
@@ -829,18 +737,10 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     if (focus + 1 < static_cast<int>(project.cuts.size()))
                         seek(project.cuts[focus + 1].frame);
                 }
-                // Marks keep in before out: setting one past the other
-                // drops the other.
-                if (pressed(ImGuiKey_I)) {
-                    mark_in = edit_frame;
-                    if (mark_out >= 0 && mark_out <= mark_in)
-                        mark_out = -1;
-                }
-                if (pressed(ImGuiKey_O)) {
-                    mark_out = edit_frame + 1;
-                    if (mark_in >= mark_out)
-                        mark_in = -1;
-                }
+                if (pressed(ImGuiKey_I))
+                    session.set_mark_in(edit_frame);
+                if (pressed(ImGuiKey_O))
+                    session.set_mark_out(edit_frame);
                 if (pressed(ImGuiKey_Comma, true))
                     nudge_cut(io.KeyShift ? -10 : -1);
                 if (pressed(ImGuiKey_Period, true))
@@ -853,12 +753,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 if (pressed(ImGuiKey_Delete) ||
                     pressed(ImGuiKey_Backspace)) {
                     pause();
-                    if (edit([&](Project &p) {
-                            return remove_cut(p, focus);
-                        }))
-                        say("Cut removed.");
-                    else
-                        say("The first cut can't be removed.", true);
+                    tell(session.remove_cut(edit_frame));
                 }
                 for (size_t i = 0; i < std::size(NUMBER_KEYS); i++)
                     if (pressed(NUMBER_KEYS[i]) || pressed(KEYPAD_KEYS[i]))
@@ -879,9 +774,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         // have changed either.
         Project live_copy;
         const Project *shown = &project;
-        if (!pass.empty()) {
-            live_copy = project;
-            record_pass(live_copy, pass, mpv_frame + 1);
+        if (session.recording()) {
+            live_copy = session.with_pass(mpv_frame + 1);
             shown = &live_copy;
         }
         frame = target >= 0 ? target : mpv_frame;
@@ -908,13 +802,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         ImGui::SameLine();
         if (ImGui::Button("Save")) {
             pause();
-            try {
-                save(project, project_path);
-                dirty = false;
-                say("Saved.");
-            } catch (const std::exception &e) {
-                say(e.what(), true);
-            }
+            save_now();
         }
         ImGui::SetItemTooltip("Ctrl+S");
         ImGui::SameLine();
@@ -931,7 +819,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             export_clicked = true;
         ImGui::SetItemTooltip("Render the programme to a video file "
                               "(Ctrl+E)");
-        const bool marked = mark_in >= 0 && mark_out > mark_in;
+        const bool marked = session.mark_in() >= 0 && session.mark_out() > session.mark_in();
         // Scripted runs have no window to answer: Ctrl+E exports at
         // once there, the marked range if there is one. (The button
         // opens the window even then, so that it can be looked at.)
@@ -954,18 +842,18 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 ImGui::BeginDisabled(!marked);
                 const std::string range =
                     marked ? "The marked range, " +
-                                 timecode(mark_in, fps) + " to " +
-                                 timecode(mark_out, fps)
+                                 timecode(session.mark_in(), fps) + " to " +
+                                 timecode(session.mark_out(), fps)
                            : std::string("A marked range (press I and O "
                                          "on the track to mark one)");
                 if (ImGui::RadioButton(range.c_str(),
                                        export_marked && marked))
                     export_marked = true;
                 ImGui::EndDisabled();
-                if (mark_in >= 0 || mark_out >= 0) {
+                if (session.mark_in() >= 0 || session.mark_out() >= 0) {
                     ImGui::SameLine();
                     if (ImGui::SmallButton("Clear marks")) {
-                        mark_in = mark_out = -1;
+                        session.clear_marks();
                         export_marked = false;
                     }
                 }
@@ -983,8 +871,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     for (const auto &[crf, label] : QUALITY)
                         if (ImGui::Selectable(label, crf == project.crf) &&
                             crf != project.crf) {
-                            project.crf = crf;
-                            dirty = true;
+                            session.set_quality(crf);
                         }
                     ImGui::EndCombo();
                 }
@@ -1032,8 +919,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         if (go_export) {
             pause();
             say("");
-            export_first = export_marked && marked ? mark_in : 0;
-            export_last = export_marked && marked ? mark_out : -1;
+            export_first = export_marked && marked ? session.mark_in() : 0;
+            export_last = export_marked && marked ? session.mark_out() : -1;
             std::string export_name = whole_name;
             if (export_last >= 0)
                 export_name.insert(export_name.rfind('.'), " (part)");
@@ -1072,10 +959,10 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         ImGui::SameLine();
         ImGui::Text("  %s / %s", timecode(frame, fps).c_str(),
                     timecode(total_frames, fps).c_str());
-        if (!pass.empty()) {
+        if (session.recording()) {
             ImGui::SameLine();
             ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f),
-                               "  REC %zu", pass.size());
+                               "  REC %zu", session.switches());
         }
 
         const float ruler_h = ImGui::GetTextLineHeight() + 4;
@@ -1275,7 +1162,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
             if (loaded && ImGui::IsItemActivated()) {
                 drag_cut = near_cut;
-                drag_recorded = false;
+                session.begin_drag();
                 if (drag_cut < 0)
                     pause();
             }
@@ -1284,12 +1171,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 if (drag_cut >= 0) {
                     if (f != project.cuts[drag_cut].frame) {
                         // The whole drag is one undo step.
-                        if (!drag_recorded) {
-                            history.checkpoint(project);
-                            drag_recorded = true;
-                            dirty = true;
-                        }
-                        seek(move_cut(project, drag_cut, f));
+                        seek(move_cut(session.drag(), drag_cut, f));
                     }
                 } else {
                     seek(f);
@@ -1415,17 +1297,17 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             }
             // The marked range: a bar along the top of the track, with
             // an end left open while only one mark is set.
-            if (mark_in >= 0 || mark_out >= 0) {
+            if (session.mark_in() >= 0 || session.mark_out() >= 0) {
                 const ImU32 mark = IM_COL32(255, 200, 60, 255);
-                const float m0 = mark_in >= 0 ? x_of(mark_in) : a.x;
-                const float m1 = mark_out >= 0 ? x_of(mark_out) : b.x;
-                if (mark_in >= 0 && mark_out >= 0)
+                const float m0 = session.mark_in() >= 0 ? x_of(session.mark_in()) : a.x;
+                const float m1 = session.mark_out() >= 0 ? x_of(session.mark_out()) : b.x;
+                if (session.mark_in() >= 0 && session.mark_out() >= 0)
                     draw->AddRectFilled(ImVec2(m0, bar_top - 3),
                                         ImVec2(m1, bar_top + 1), mark);
-                if (mark_in >= 0)
+                if (session.mark_in() >= 0)
                     draw->AddRectFilled(ImVec2(m0, bar_top - 3),
                                         ImVec2(m0 + 2, b.y), mark);
-                if (mark_out >= 0)
+                if (session.mark_out() >= 0)
                     draw->AddRectFilled(ImVec2(m1 - 2, bar_top - 3),
                                         ImVec2(m1, b.y), mark);
             }
@@ -1630,22 +1512,18 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
                         if (ImGui::SliderFloat(c.label, &v, c.lo, c.hi,
                                                "%.2f")) {
-                            // One undo step for the whole drag.
-                            if (!look_recorded) {
-                                history.checkpoint(project);
-                                look_recorded = true;
-                            }
                             // Two decimals: what the slider shows is
                             // what the project file says.
                             look.*c.field = std::round(v * 100.0) / 100.0;
+                            // One undo step for the whole drag.
+                            Project &p = session.drag();
                             if (look.neutral())
-                                project.looks.erase(device);
+                                p.looks.erase(device);
                             else
-                                project.looks[device] = look;
-                            dirty = true;
+                                p.looks[device] = look;
                         }
                         if (ImGui::IsItemDeactivated())
-                            look_recorded = false;
+                            session.begin_drag();
                         if (c.tip[0])
                             ImGui::SetItemTooltip("%s", c.tip);
                     }
@@ -1749,13 +1627,13 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel the export and close")) {
                     exporting.cancel = true;
-                    ask_close = dirty;
-                    window.set_should_close(!dirty);
+                    ask_close = session.dirty();
+                    window.set_should_close(!session.dirty());
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();
             }
-        } else if (ask_close && !dirty) {
+        } else if (ask_close && !session.dirty()) {
             // The export it was asked about has finished meanwhile.
             ask_close = false;
         } else if (ask_close) {
@@ -1769,8 +1647,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 if (ImGui::Button("Save")) {
                     try {
                         commit_pass(mpv_frame);
-                        save(project, project_path);
-                        dirty = false;
+                        session.save();
                         ask_close = false;
                         window.set_should_close(true);
                     } catch (const std::exception &e) {
@@ -1781,7 +1658,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("Discard")) {
-                    dirty = false;
+                    session.discard();
                     ask_close = false;
                     window.set_should_close(true);
                     ImGui::CloseCurrentPopup();
@@ -1809,7 +1686,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             std::printf("smoke: frame=%d of %d paused=%d cuts=%zu "
                         "dirty=%d status=%s\n",
                         mpv_frame, total_frames, paused,
-                        project.cuts.size(), dirty, status.c_str());
+                        project.cuts.size(), session.dirty(), status.c_str());
             break;
         }
         window.swap();
@@ -1828,12 +1705,6 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
     adding.wait();
     if (dialogs)
         NFD_Quit();
-    // Closed with everything saved or deliberately discarded: nothing
-    // to carry over. (Closed any other way, the autosave stays.)
-    if (!dirty && autosave_exists) {
-        std::error_code ec;
-        fs::remove(autosave_path, ec);
-    }
     return reopen ? REOPEN : 0;
 }
 

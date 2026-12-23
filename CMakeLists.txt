@@ -139,6 +139,7 @@ add_library(multicam_core STATIC
   multicam/look.cpp
   multicam/project.cpp
   multicam/proxy.cpp
+  multicam/session.cpp
   multicam/sync.cpp
 )
 target_include_directories(multicam_core PUBLIC multicam)
@@ -187,6 +188,7 @@ add_executable(multicam_tests
   tests/test_multicam_look.cpp
   tests/test_multicam_project.cpp
   tests/test_multicam_proxy.cpp
+  tests/test_multicam_session.cpp
   tests/test_multicam_sync.cpp
 )
 target_link_libraries(multicam_tests PRIVATE multicam_core
