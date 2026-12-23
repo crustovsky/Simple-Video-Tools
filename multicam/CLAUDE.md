@@ -288,10 +288,30 @@ already has are skipped, so the whole folder can be given again. A new
 device becomes a new tile. Short clips use the device's clock as in the
 first sync, with the project's existing clips of that device as anchors.
 
-Run it with the editor closed (the editor reads the project once, and
-its grid is fixed for the session); the next start builds the missing
-preview copies. There is no button for it in the editor or the start
-window yet.
+From the command line, run it with the editor closed (the editor reads
+the project once, and its grid is fixed for the session). In the editor
+it is "Add recordings..." in Sync & settings: files are picked, synced
+on a background job against a copy of the project as it stands (unsaved
+edits included), the result is saved, and `run_app` returns `REOPEN` so
+that `main` opens the editor on it again; a fresh session is the simple
+way to a grid with another camera in it and preview copies for the new
+clips. Undo history does not survive that. A scripted run takes the
+files from `MULTICAM_SMOKE_ADD`.
+
+## Who is the main camera, and whose sound
+
+`import_sources` guesses: the main camera is the video device with the
+most footage, unless that one is upright and a landscape device has at
+least half as much (`guess_main_device`: a phone left running all
+evening must not beat the camera); the master audio is the longest
+sound-only file, else the longest file with sound. Guesses, so they
+are shown before anything is lined up: the start window lists what was
+found with both as choices, and `multicam import` takes `--main DEVICE`
+and `--audio ID`. `choose_roles` applies a choice; it is only valid
+before syncing (offsets are relative to the reference, and the output's
+frame rate decides every cut's frame number), so there is no changing
+either in a project that exists. Files that all lie in one folder are
+each a camera of their own; otherwise the folder is the camera.
 
 ## What the editor does when things go wrong
 

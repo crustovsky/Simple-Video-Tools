@@ -16,6 +16,12 @@ namespace multicam {
 // function returns. Without a script it plays three seconds; with one
 // (see Script in app.cpp: key names and millisecond waits) it presses
 // those keys and stops when they are done.
+//
+// Returns REOPEN when the project changed in a way the running session
+// cannot take in (recordings were added: another camera in the grid,
+// other preview copies): it has been saved, and the caller runs the
+// editor on it again.
+inline constexpr int REOPEN = 75;
 int run_app(const std::string &project_path, const std::string &smoke_ppm,
             const std::string &smoke_script);
 

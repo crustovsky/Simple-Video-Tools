@@ -179,6 +179,39 @@ std::string pick_export_path(const std::string &dir,
     return path;
 }
 
+// Recordings to add to the project: any number of files. In a scripted
+// run, the files named in MULTICAM_SMOKE_ADD (one a line).
+std::vector<std::string> pick_recordings(const std::string &dir,
+                                         bool dialogs) {
+    std::vector<std::string> out;
+    if (!dialogs) {
+        if (const char *named = std::getenv("MULTICAM_SMOKE_ADD")) {
+            std::istringstream lines(named);
+            for (std::string line; std::getline(lines, line);)
+                if (!line.empty())
+                    out.push_back(line);
+        }
+        return out;
+    }
+    const nfdpathset_t *set = nullptr;
+    if (NFD_OpenDialogMultiple(&set, nullptr, 0, dir.c_str()) != NFD_OKAY)
+        return out;
+    nfdpathsetsize_t count = 0;
+    NFD_PathSet_GetCount(set, &count);
+    for (nfdpathsetsize_t i = 0; i < count; i++) {
+        nfdchar_t *path = nullptr;
+        if (NFD_PathSet_GetPath(set, i, &path) == NFD_OKAY) {
+            out.push_back(path);
+            NFD_PathSet_FreePath(path);
+        }
+    }
+    NFD_PathSet_Free(set);
+    return out;
+}
+
+// What a session that ended in REOPEN wants said when the next begins.
+std::string reopen_note;
+
 }  // namespace
 
 namespace {
@@ -386,6 +419,12 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             }
         });
     std::future<std::string> picking;
+    // Adding recordings: pick, then sync them against the project. The
+    // result is saved and the editor opened on it again (REOPEN).
+    std::future<std::vector<std::string>> picking_add;
+    Job adding;
+    std::shared_ptr<size_t> added = std::make_shared<size_t>(0);
+    bool reopen = false;
     std::string export_path;
     bool want_export = false;
     bool loaded = false;      // mpv has a preview to show
@@ -501,7 +540,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                         ? "Carried on from unsaved work of the last "
                           "session, which did not end properly. Save to "
                           "keep it."
-                        : "");
+                        : std::exchange(reopen_note, ""));
                 if (smoke && !scripted)
                     view.set_flag("pause", false);
                 smoke_started = std::chrono::steady_clock::now();
@@ -561,7 +600,43 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             else
                 say(error, true);
         }
-        const bool working = exporting.running() || picking.valid();
+        if (picking_add.valid() &&
+            picking_add.wait_for(std::chrono::seconds(0)) ==
+                std::future_status::ready) {
+            std::vector<std::pair<std::string, std::string>> inputs;
+            for (const std::string &path : picking_add.get())
+                inputs.emplace_back("", path);
+            if (!inputs.empty())
+                adding.start(
+                    [p = project, dir, inputs, project_path, added](
+                        const Progress &progress,
+                        const std::atomic<bool> *cancel) mutable {
+                        *added =
+                            add_sources(p, dir, inputs, progress, cancel)
+                                .size();
+                        if (*added > 0)
+                            save(p, project_path);
+                    },
+                    "Adding cancelled.");
+        }
+        if (adding.result.valid() && !adding.running()) {
+            const std::string error = adding.result.get();
+            if (!error.empty())
+                say(error, true);
+            else if (*added == 0)
+                say("Those recordings are in the project already.");
+            else {
+                // Saved with the session's unsaved edits in it.
+                reopen_note = "Added " + std::to_string(*added) +
+                              " recording(s). Their preview copies are "
+                              "being made.";
+                dirty = false;
+                reopen = true;
+                window.set_should_close(true);
+            }
+        }
+        const bool working = exporting.running() || picking.valid() ||
+                             picking_add.valid() || adding.running();
 
         // --- transport state --------------------------------------------
         const bool paused = view.get_flag("pause");
@@ -1520,6 +1595,14 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
                     }
                     ImGui::EndTable();
                 }
+                if (ImGui::Button("Add recordings..."))
+                    picking_add = std::async(std::launch::async,
+                                             pick_recordings, dir, dialogs);
+                ImGui::SetItemTooltip(
+                    "Footage that arrived later: it is lined up with the "
+                    "rest by its sound. Nothing already here moves. A "
+                    "file's camera is the folder it is in. The project is "
+                    "saved and opened again.");
                 ImGui::SeparatorText("Switching and replay");
                 ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
                 ImGui::SliderInt("reaction offset (frames)", &reaction, 0,
@@ -1700,6 +1783,8 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
             build.draw("Preparing the preview");
         else if (exporting.running() && !ask_close)
             exporting.draw("Exporting");
+        else if (adding.running())
+            adding.draw("Adding recordings");
         // One question at a time: first the export, then the cuts.
         if (ask_close && exporting.running()) {
             ImGui::OpenPopup("Export running");
@@ -1792,6 +1877,11 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         exporting.result.wait();
     if (picking.valid())
         picking.wait();
+    if (picking_add.valid())
+        picking_add.wait();
+    adding.cancel = true;
+    if (adding.result.valid())
+        adding.result.wait();
     if (dialogs)
         NFD_Quit();
     // Closed with everything saved or deliberately discarded: nothing
@@ -1800,7 +1890,7 @@ int run_app(const std::string &project_path, const std::string &smoke_ppm,
         std::error_code ec;
         fs::remove(autosave_path, ec);
     }
-    return 0;
+    return reopen ? REOPEN : 0;
 }
 
 }  // namespace multicam

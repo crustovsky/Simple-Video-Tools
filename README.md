@@ -98,8 +98,9 @@ takes seconds: `ffmpeg -i in.ts -c copy out.mkv`.
    separate audio recording if there is one. Keep each camera's clips in
    a folder of their own; the folder is the camera.
 2. They are lined up by their sound, to within a millisecond, including
-   the slow drift between two devices' clocks over a long take. The
-   longest audio-only recording becomes the programme's sound.
+   the slow drift between two devices' clocks over a long take. Before
+   that, the window shows which camera it took for the main one and
+   which recording for the sound, and either can be changed.
 3. Play. Every camera runs in a grid on the right, in sync. Press `1` to `9` (or
    click a picture) to switch, like a vision mixer. The switches are
    written to the cut track when you stop.
@@ -168,6 +169,7 @@ From a shell, for scripting:
 
 ```sh
 multicam import gig.multicam.json rec/room.wav wide/*.MP4 phone=clip.mov
+multicam import gig.multicam.json --main wide --audio room rec/* wide/* phone/*
 multicam add gig.multicam.json phone2/*.MOV
 multicam export gig.multicam.json gig.mp4
 multicam export gig.multicam.json part.mp4 60 90   # only 1:00 to 1:30
@@ -177,7 +179,8 @@ multicam export gig.multicam.json part.mp4 60 90   # only 1:00 to 1:30
 thing as "Match to" in the editor's Look panel).
 
 `add` syncs recordings that arrive later into a project you are already
-editing (close the editor first). Your cuts and adjustments stay as they
+editing (close the editor first; or use "Add recordings..." in the
+editor's Sync & settings, which does the same and reopens the project). Your cuts and adjustments stay as they
 are; files the project already has are skipped.
 
 ## Building from source

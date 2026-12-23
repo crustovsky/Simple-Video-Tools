@@ -6,9 +6,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
+#include <map>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -102,11 +105,49 @@ std::string run_launcher(const std::string &smoke_ppm) {
     ui::Window window("multicam", "multicam", 720, 420, !smoke);
     const bool dialogs = !smoke && NFD_Init() == NFD_OKAY;
 
-    enum class Step { Idle, PickFiles, PickSave, PickOpen, Working };
+    enum class Step {
+        Idle, PickFiles, PickSave, PickOpen, Probing, Choose, Working
+    };
     Step step = Step::Idle;
     std::future<Picked> picking;
     std::vector<std::string> recordings;
     std::string project_path, error, result;
+    // The recordings as probed, with the guessed main camera and master
+    // audio, shown for a yes or a change before anything is lined up.
+    struct Probed {
+        Project project;
+        std::string error;
+    };
+    std::future<Probed> probing;
+    Project draft;
+    std::string main_choice, master_choice;
+    auto probe = [&] {
+        step = Step::Probing;
+        probing = std::async(std::launch::async, [files = recordings] {
+            Probed out;
+            try {
+                std::vector<std::pair<std::string, std::string>> inputs;
+                for (const std::string &r : files)
+                    inputs.emplace_back("", r);
+                out.project = import_sources(inputs);
+            } catch (const std::exception &e) {
+                out.error = e.what();
+            }
+            return out;
+        });
+    };
+    // A scripted run can start from files named in the environment (one
+    // a line), to show the choice; it creates nothing.
+    if (smoke)
+        if (const char *named = std::getenv("MULTICAM_SMOKE_NEW")) {
+            std::istringstream lines(named);
+            for (std::string line; std::getline(lines, line);)
+                if (!line.empty())
+                    recordings.push_back(line);
+            if (!recordings.empty())
+                probe();
+        }
+    const bool smoke_choice = step == Step::Probing;
 
     std::atomic<bool> cancel{false};
     std::atomic<int> done{0}, total{0};
@@ -177,24 +218,106 @@ std::string run_launcher(const std::string &smoke_ppm) {
                 project_path = got.paths.front();
                 if (fs::path(project_path).extension() != ".json")
                     project_path += ".multicam.json";
+                probe();
+            }
+        }
+        if (step == Step::Probing) {
+            ImGui::Spacing();
+            ImGui::Text("Reading %zu recordings...", recordings.size());
+            if (probing.wait_for(std::chrono::seconds(0)) ==
+                std::future_status::ready) {
+                Probed got = probing.get();
+                error = got.error;
+                step = error.empty() ? Step::Choose : Step::Idle;
+                draft = std::move(got.project);
+                main_choice = draft.main_device;
+                master_choice = draft.master_audio;
+            }
+        }
+        if (step == Step::Choose) {
+            ImGui::Spacing();
+            ImGui::SeparatorText("What was found");
+            std::map<std::string, std::pair<int, double>> cameras;
+            for (const Source &s : draft.sources)
+                if (s.has_video) {
+                    cameras[s.device].first++;
+                    cameras[s.device].second += s.duration;
+                }
+            auto minutes = [](double seconds) {
+                char text[32];
+                std::snprintf(text, sizeof text, "%d:%02d",
+                              static_cast<int>(seconds) / 60,
+                              static_cast<int>(seconds) % 60);
+                return std::string(text);
+            };
+            auto camera_line = [&](const std::string &device) {
+                const Source *longest = nullptr;
+                for (const Source &s : draft.sources)
+                    if (s.device == device && s.has_video &&
+                        (!longest || s.duration > longest->duration))
+                        longest = &s;
+                char text[160];
+                std::snprintf(
+                    text, sizeof text, "%s   %d clip(s), %s, %dx%d at %.4g",
+                    device.c_str(), cameras[device].first,
+                    minutes(cameras[device].second).c_str(), longest->width,
+                    longest->height,
+                    static_cast<double>(longest->fps_num) /
+                        std::max(1, longest->fps_den));
+                return std::string(text);
+            };
+            auto audio_line = [&](const Source &s) {
+                return s.id + "   " + s.device + ", " + minutes(s.duration) +
+                       (s.has_video ? "" : ", sound only");
+            };
+            ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 9);
+            if (ImGui::BeginCombo("main camera",
+                                  camera_line(main_choice).c_str())) {
+                for (const auto &[device, unused] : cameras)
+                    if (ImGui::Selectable(camera_line(device).c_str(),
+                                          device == main_choice))
+                        main_choice = device;
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip(
+                "The camera the film is built on: its frame rate and "
+                "size are the film's, and its picture is the one copied "
+                "where possible. Usually the best camera that ran "
+                "throughout.");
+            const Source *master = draft.source(master_choice);
+            ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 9);
+            if (ImGui::BeginCombo("sound",
+                                  master ? audio_line(*master).c_str()
+                                         : "(none)")) {
+                for (const Source &s : draft.sources)
+                    if (s.has_audio &&
+                        ImGui::Selectable(audio_line(s).c_str(),
+                                          s.id == master_choice))
+                        master_choice = s.id;
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip(
+                "The recording heard in the film from start to end; its "
+                "length is the film's. The others are lined up to it.");
+            ImGui::Spacing();
+            if (ImGui::Button("Create project")) {
                 step = Step::Working;
                 cancel = false;
                 done = total = 0;
                 work = std::async(std::launch::async, [&] {
                     try {
-                        std::vector<std::pair<std::string, std::string>>
-                            inputs;
-                        for (const std::string &r : recordings)
-                            inputs.emplace_back("", r);
-                        create_project(
-                            inputs, project_path,
+                        Project p = draft;
+                        choose_roles(p, main_choice, master_choice);
+                        sync_sources(
+                            p,
                             [&](int d, int t, const std::string &l) {
                                 done = d;
                                 total = t;
                                 std::lock_guard<std::mutex> lock(mutex);
                                 label = l;
                             },
-                            &cancel, true /* the dialog asked */);
+                            &cancel);
+                        save(p, project_path);
                     } catch (const std::exception &e) {
                         // Sync and probing report a cancel as an error
                         // of their own; say it the same way for all.
@@ -204,6 +327,9 @@ std::string run_launcher(const std::string &smoke_ppm) {
                     return std::string();
                 });
             }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel"))
+                step = Step::Idle;
         }
         if (step == Step::Working) {
             std::string text;
@@ -236,6 +362,10 @@ std::string run_launcher(const std::string &smoke_ppm) {
         }
         ImGui::End();
         window.render();
+        // A scripted run that shows the choice waits for it to appear.
+        if (smoke && smoke_choice && step != Step::Choose &&
+            step != Step::Idle)
+            frames = 0;
         if (smoke && ++frames >= 5) {
             window.save_ppm(smoke_ppm);
             break;
@@ -248,6 +378,8 @@ std::string run_launcher(const std::string &smoke_ppm) {
     // A dialog still open keeps its thread; wait for the user to close it.
     if (picking.valid())
         picking.wait();
+    if (probing.valid())
+        probing.wait();
     if (dialogs)
         NFD_Quit();
     return result;
